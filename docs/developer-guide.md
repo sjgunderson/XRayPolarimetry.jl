@@ -195,21 +195,27 @@ they describe the same feature. [SpectralFitting model interface](https://github
 
 ## Joint fitting and result inspection
 
-Each model–dataset pair has its own expression. The one-detector README
-uses a bare `PowerLaw` for I and a polarization multiplier times a
-`PowerLaw` for Q and U. In these compositions, `:m1` is the polarization
-component and `:a1` is the additive intensity component. The bare I model
-uses two-element binding selectors such as `(1, :K)`.
+The [three-detector README workflow](../README.md#fit-simulated-data-with-all-three-ixpe-detectors)
+assigns nine model–dataset pairs in DU1, DU2, DU3 order, with I, Q, U
+within each triplet. I uses `Constant * PowerLaw` and Q and U use
+`Constant * (polarization * PowerLaw)`. Each dataset folds its own
+model through its assigned response.
 
-The [multi-detector script](../examples/fit_ixpe.jl) sorts loaded spectra
-by detector and Stokes tag, checks for one I, Q, and U spectrum per
-detector, and adds an outer `Constant` multiplier. In that expression,
-`:m1` is the detector normalization and `:m2` is the polarization
-multiplier on Q and U. The script shares the source parameters across
-all spectra and the polarization parameters across the Q and U spectra.
-It ties each detector's normalization across its triplet and fixes the
-lowest-numbered detector's scale to one. Use `SpectralFitting.details(problem)`
-to inspect the parameter assignments when changing the model expression.
+| Component | Spectra that contain it | Parameter sharing |
+| --- | --- | --- |
+| `:a1` intensity | All nine | `K` and `a` tied across all detectors and Stokes components |
+| `:m2` polarization | Six Q and U spectra | Shared parameters referenced to DU1 Q |
+| `:m1` normalization | All nine | DU1 fixed at unity. DU2 and DU3 each share a free value across their own I, Q, U triplet |
+
+The two power-law parameters, the fraction and angle, and the separate
+scales for DU2 and DU3 give the constant-polarization example six free
+parameters.
+
+The [command-line script](../examples/fit_ixpe.jl) uses the same expressions.
+It sorts input files by detector and Stokes tag, checks for a complete
+triplet per detector, and anchors the lowest-numbered detector present.
+Use `SpectralFitting.details(problem)` to inspect the parameter assignments
+when changing the model expression.
 [SpectralFitting parameter bindings](https://juliaastro.org/SpectralFitting/stable/parameters/)
 
 The examples use the native `ChiSquared()` statistic with the prepared
@@ -228,11 +234,11 @@ evaluates the matched Stokes measurements together.
 
 To inspect the prediction after fitting, the native result exposes the
 observed objective, variance, and fit statistic. Use `import SpectralFitting as SF`
-and the `result` from the one-detector README in this example.
+and the `result` from the three-detector README in this example.
 
 ```julia
 predicted = copy.(SF.calculate_objective!(result, result.u))
-i = 2  # Q in the one-detector README
+i = 5  # DU2 Q in the three-detector README
 observed = SF.get_objective(result[i])
 variance = SF.get_objective_variance(result[i])
 chi2_q = sum(abs2.(observed .- predicted[i]) ./ variance)

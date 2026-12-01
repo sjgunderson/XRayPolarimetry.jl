@@ -20,66 +20,110 @@ Pkg.instantiate()
 
 The registry setup is only needed once per Julia depot.
 
-## Fit simulated data
+## Fit simulated data with all three IXPE detectors
 
-Use one prepared PHA triplet per detector, with `DETNAM` set to its IXPE detector
-unit and `XFLT0001` set to `Stokes:0`, `Stokes:1`, or `Stokes:2`. For ixpeobssim,
-these are the `PHA1`, `PHA1Q`, and `PHA1U` products. Supply the RMF and ARF for I
+Use one prepared PHA triplet for each of DU1, DU2, and DU3. Set `DETNAM` to its
+IXPE detector unit and `XFLT0001` to `Stokes:0`, `Stokes:1`, or `Stokes:2`.
+For ixpeobssim, these are the `PHA1`, `PHA1Q`, and `PHA1U` products. Supply the RMF and ARF for I
 and the RMF and MRF for each of Q and U, using responses calibrated for the same
 weighting scheme as the spectra. This version fits prepared spectra with
 `STAT_ERR` and accepts background-free or already background-subtracted data.
 
 If `RESPFILE` and `ANCRFILE` point to local response files, run the example from
-the checkout. Append more triplets to fit multiple detector units jointly.
+the checkout with all nine PHA files.
 
 ```sh
-julia --project=. examples/fit_ixpe.jl path/to/du1_I.pha path/to/du1_Q.pha path/to/du1_U.pha
+julia --project=. examples/fit_ixpe.jl \
+    path/to/du1_I.pha path/to/du1_Q.pha path/to/du1_U.pha \
+    path/to/du2_I.pha path/to/du2_Q.pha path/to/du2_U.pha \
+    path/to/du3_I.pha path/to/du3_Q.pha path/to/du3_U.pha
 ```
 
-This one-detector notebook example supplies explicit response paths and shows
-the model assignments and parameter bindings. The script also ties parameters
-across detectors and fits one normalization per detector, anchored to unity
-for the lowest-numbered detector.
+In a notebook, you can supply explicit response paths. Here each detector
+uses its own RMF, with an ARF for I and an MRF shared by Q and U. If your Q
+and U files use different responses, pass the matching paths to each
+`load_ixpe` call.
 
 ```julia
 using SpectralFitting
 using XRayPolarimetry
 
-rmf = "path/to/du1.rmf"
-arf = "path/to/du1.arf"
-mrf = "path/to/du1.mrf"
+detector_files = (
+    (I="path/to/du1_I.pha", Q="path/to/du1_Q.pha", U="path/to/du1_U.pha",
+     rmf="path/to/du1.rmf", arf="path/to/du1.arf", mrf="path/to/du1.mrf"),
+    (I="path/to/du2_I.pha", Q="path/to/du2_Q.pha", U="path/to/du2_U.pha",
+     rmf="path/to/du2.rmf", arf="path/to/du2.arf", mrf="path/to/du2.mrf"),
+    (I="path/to/du3_I.pha", Q="path/to/du3_Q.pha", U="path/to/du3_U.pha",
+     rmf="path/to/du3.rmf", arf="path/to/du3.arf", mrf="path/to/du3.mrf"),
+)
 
-dI = load_ixpe("path/to/du1_I.pha"; response=rmf, ancillary=arf)
-dQ = load_ixpe("path/to/du1_Q.pha"; response=rmf, ancillary=mrf)
-dU = load_ixpe("path/to/du1_U.pha"; response=rmf, ancillary=mrf)
+spectra = [
+    load_ixpe(getproperty(files, stokes);
+        response=files.rmf, ancillary=stokes === :I ? files.arf : files.mrf)
+    for files in detector_files for stokes in (:I, :Q, :U)
+]
+expected = [(du, stokes) for du in 1:3 for stokes in (:I, :Q, :U)]
+@assert [(d.user_data.detector, d.user_data.stokes) for d in spectra] == expected
+```
+
+Build one native `FittingProblem` for the nine spectra. The helper below lives
+in your notebook and is reused in the energy-dependent and custom examples.
+It shares the source parameters across all nine spectra and the polarization
+parameters across the six Q and U spectra. Each detector has one common
+normalization for its triplet. DU1 is fixed at unity to anchor the source
+normalization, while DU2 and DU3 each get a free scale.
+
+| Detector | I / Q / U dataset indices | Cross-normalization |
+| --- | --- | --- |
+| DU1 | 1 / 2 / 3 | Fixed at 1 |
+| DU2 | 4 / 5 / 6 | One free scale shared by its triplet |
+| DU3 | 7 / 8 / 9 | One free scale shared by its triplet |
+
+```julia
+function build_ixpe_problem(spectra, intensity, polarization, polarization_parameters)
+    models = map(spectra) do data
+        scale = Constant(value=FitParam(1.0; frozen=data.user_data.detector == 1))
+        if data.user_data.stokes === :I
+            return scale * intensity
+        end
+        return scale * (polarization(data) * intensity)
+    end
+    problem = FittingProblem(map(=>, models, spectra)...)
+
+    # :a1 is the PowerLaw component in each of the nine models.
+    bindall!(problem, (:a1, :K), (:a1, :a))
+
+    # :m2 is the polarization component. Use DU1 Q as the reference.
+    for i in (3, 5, 6, 8, 9), name in polarization_parameters
+        bind!(problem, (2, :m2, name) => (i, :m2, name))
+    end
+
+    # :m1 is the cross-normalization. Tie Q and U to I within each free detector.
+    for i in (4, 7)
+        bind!(problem, (i, :m1, :value) => (i + 1, :m1, :value) => (i + 2, :m1, :value))
+    end
+    return problem
+end
 
 # Set the intensity model to the one used in the simulation.
 intensity = PowerLaw(K=FitParam(0.1), a=FitParam(2.0))
-mI = intensity
-mQ = ConstantPolarization(dQ; angle=FitParam(20.0; lower_limit=-Inf)) * intensity
-mU = ConstantPolarization(dU; angle=FitParam(20.0; lower_limit=-Inf)) * intensity
-
-problem = FittingProblem(mI => dI, mQ => dQ, mU => dU)
-bind!(problem, (1, :K) => (2, :a1, :K) => (3, :a1, :K))
-bind!(problem, (1, :a) => (2, :a1, :a) => (3, :a1, :a))
-bind!(problem, (2, :m1, :fraction) => (3, :m1, :fraction))
-bind!(problem, (2, :m1, :angle) => (3, :m1, :angle))
-
+constant_pol(data) = ConstantPolarization(data; angle=FitParam(20.0; lower_limit=-Inf))
+problem = build_ixpe_problem(spectra, intensity, constant_pol, (:fraction, :angle))
 result = fit(problem, LevenbergMarquadt(); stat=ChiSquared())
 display(result)
 ```
 
-The Q and U entries report `m1.fraction` and `m1.angle`. Compare the fitted fraction
+The Q and U entries report `m2.fraction` and `m2.angle`. Compare the fitted fraction
 with the injected value and compare the position angles modulo 180 degrees.
 For channel-by-channel checks, `calculate_objective!(result, result.u)` gives the
-folded rates and `get_objective(result[2])` gives the observed Q rates. To evaluate
+folded rates and `get_objective(result[5])` gives the observed DU2 Q rates. To evaluate
 at the injected values before fitting, construct the models at those values and
 use SpectralFitting's configuration and prediction functions.
 
 ```julia
 config = FittingConfig(problem; stat=ChiSquared())
-predicted_I, predicted_Q, predicted_U =
-    calculate_objective!(config, SpectralFitting.get_value.(config.u0))
+predicted = calculate_objective!(config, SpectralFitting.get_value.(config.u0))
+predicted_du2_Q = predicted[5]
 ```
 
 The band selection uses channel centers. Loading uses the native PHA rows,
@@ -88,7 +132,8 @@ signed Q and U values. The fit uses diagonal Gaussian errors from `STAT_ERR`.
 
 Since the loader returns `SpectralData`, the same `FittingProblem` can also accept
 intensity spectra from other instruments. Assign each dataset its own native
-model and bind the parameters you want to share.
+model and bind the parameters you want to share. If you change the intensity
+model in the example, update the `bindall!` selectors to match its parameters.
 
 ## Energy-dependent polarization
 
@@ -104,8 +149,8 @@ The energy-dependent fraction is evaluated as written, including values outside
 `[0, 1]`. Use a positive model-energy grid for the power law.
 [XSPEC pollin](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node309.html) · [XSPEC polpow](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node310.html)
 
-Use either model in the same joint fit. This example replaces the constant
-projections in the one-detector example above.
+Use either model in the same three-detector fit. This example changes the
+polarization law and shares its four parameters across all six Q and U spectra.
 
 ```julia
 params = (
@@ -114,14 +159,10 @@ params = (
     angle=FitParam(30.0; lower_limit=-Inf),
     angle_index=FitParam(0.1; lower_limit=-Inf),
 )
-mQ = PowerLawPolarization(dQ; params...) * intensity
-mU = PowerLawPolarization(dU; params...) * intensity
-problem = FittingProblem(intensity => dI, mQ => dQ, mU => dU)
-bind!(problem, (1, :K) => (2, :a1, :K) => (3, :a1, :K))
-bind!(problem, (1, :a) => (2, :a1, :a) => (3, :a1, :a))
-for name in (:fraction, :fraction_index, :angle, :angle_index)
-    bind!(problem, (2, :m1, name) => (3, :m1, name))
-end
+power_pol(data) = PowerLawPolarization(data; params...)
+problem = build_ixpe_problem(
+    spectra, intensity, power_pol, (:fraction, :fraction_index, :angle, :angle_index),
+)
 result = fit(problem, LevenbergMarquadt(); stat=ChiSquared())
 ```
 
@@ -194,20 +235,14 @@ u = SF.invokemodel(edges, GaussianPolarization(:U; angle=SF.FitParam(0.0)))
 @assert all(iszero, u)
 ```
 
-Reuse `dI`, `dQ`, `dU`, and the `PowerLaw` intensity model from the
-[one-detector workflow](#fit-simulated-data). The Q and U projections share
-three fitted parameters through the native bindings.
+Reuse `spectra`, `intensity`, and the notebook helper from the
+[three-detector workflow](#fit-simulated-data-with-all-three-ixpe-detectors).
+The Q and U projections share the Gaussian model's three fitted parameters
+across all detectors.
 
 ```julia
-mQ = GaussianPolarization(dQ.user_data.stokes) * intensity
-mU = GaussianPolarization(dU.user_data.stokes) * intensity
-problem = SF.FittingProblem(intensity => dI, mQ => dQ, mU => dU)
-for name in (:K, :a)
-    SF.bind!(problem, (1, name) => (2, :a1, name) => (3, :a1, name))
-end
-for name in (:baseline, :peak, :angle)
-    SF.bind!(problem, (2, :m1, name) => (3, :m1, name))
-end
+gaussian_pol(data) = GaussianPolarization(data.user_data.stokes)
+problem = build_ixpe_problem(spectra, intensity, gaussian_pol, (:baseline, :peak, :angle))
 result = SF.fit(problem, SF.LevenbergMarquadt(); stat=SF.ChiSquared())
 display(result)
 ```
