@@ -4,6 +4,9 @@ Load IXPE Stokes spectra as SpectralFitting `SpectralData` and compose the
 polarization models with any compatible SpectralFitting intensity model.
 Use SpectralFitting to assign models, bind parameters, fit, and inspect results.
 
+See the [implementation and review guide](docs/developer-guide.md) for the data
+flow, response and statistic conventions, extension points, and regression tests.
+
 ## Installation
 
 Clone this repository. From the checkout, instantiate the project in Julia.
@@ -125,3 +128,89 @@ result = fit(problem, LevenbergMarquadt(); stat=ChiSquared())
 For `LinearPolarization`, use `fraction_slope` and `angle_slope` in the model
 keywords and the bindings. Either constructor also accepts `:Q` or `:U` in
 place of an IXPE dataset.
+
+## User-defined polarization model
+
+This example fits a Gaussian feature in the polarization fraction. `baseline`
+is the fraction far from the feature and `peak` is the fraction at its center.
+If `peak < baseline`, the feature is a dip. Both fractions have bounds of
+`[0, 1]`, which also bounds the interpolated fraction. The center and Gaussian
+standard deviation are fixed settings in keV. The position angle is constant
+and fitted in degrees.
+
+```julia
+import SpectralFitting as SF
+
+struct GaussianPolarization{T} <: SF.AbstractSpectralModel{T, SF.Multiplicative}
+    stokes::Symbol
+    center::Float64
+    sigma::Float64
+    baseline::T
+    peak::T
+    angle::T
+end
+
+function GaussianPolarization(
+    stokes::Symbol;
+    center=4.0,
+    sigma=0.35,
+    baseline=SF.FitParam(0.08; lower_limit=0.0, upper_limit=1.0),
+    peak=SF.FitParam(0.24; lower_limit=0.0, upper_limit=1.0),
+    angle=SF.FitParam(25.0; lower_limit=-Inf),
+)
+    stokes in (:Q, :U) || throw(ArgumentError("Choose :Q or :U."))
+    isfinite(center) && center > 0 || throw(ArgumentError("center must be positive and finite."))
+    isfinite(sigma) && sigma > 0 || throw(ArgumentError("sigma must be positive and finite."))
+    return GaussianPolarization(stokes, Float64(center), Float64(sigma), baseline, peak, angle)
+end
+
+Base.copy(m::GaussianPolarization) = GaussianPolarization(
+    m.stokes, m.center, m.sigma, copy(m.baseline), copy(m.peak), copy(m.angle),
+)
+
+function SF.invoke!(out, edges, m::GaussianPolarization{<:Number})
+    phase = m.angle * (π / 90)
+    projection = m.stokes === :Q ? cos(phase) : sin(phase)
+    for i in eachindex(out)
+        offset = (edges[i] - m.center) / m.sigma
+        weight = exp(-0.5 * offset^2)
+        fraction = (1 - weight) * m.baseline + weight * m.peak
+        out[i] = fraction * projection
+    end
+    return out
+end
+```
+
+`invoke!` writes one dimensionless factor per true-energy bin, evaluated at the
+lower edge as in the built-in energy-dependent models. Check the projection at
+the feature center before supplying PHA files. At zero degrees the factor is
+`0.24` for Q and zero for U.
+
+```julia
+edges = [3.5, 4.0, 4.5]
+q = SF.invokemodel(edges, GaussianPolarization(:Q; angle=SF.FitParam(0.0)))
+u = SF.invokemodel(edges, GaussianPolarization(:U; angle=SF.FitParam(0.0)))
+@assert q[2] ≈ 0.24
+@assert all(iszero, u)
+```
+
+Reuse `dI`, `dQ`, `dU`, and the `PowerLaw` intensity model from the
+[one-detector workflow](#fit-simulated-data). The Q and U projections share
+three fitted parameters through the native bindings.
+
+```julia
+mQ = GaussianPolarization(dQ.user_data.stokes) * intensity
+mU = GaussianPolarization(dU.user_data.stokes) * intensity
+problem = SF.FittingProblem(intensity => dI, mQ => dQ, mU => dU)
+for name in (:K, :a)
+    SF.bind!(problem, (1, name) => (2, :a1, name) => (3, :a1, name))
+end
+for name in (:baseline, :peak, :angle)
+    SF.bind!(problem, (2, :m1, name) => (3, :m1, name))
+end
+result = SF.fit(problem, SF.LevenbergMarquadt(); stat=SF.ChiSquared())
+display(result)
+```
+
+The Q and U fits use their attached MRFs through SpectralFitting's usual
+response folding. I uses the intensity model and its ARF.
