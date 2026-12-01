@@ -1,8 +1,8 @@
 # XRayPolarimetry.jl
 
-Fit prepared IXPE Stokes I, Q, and U spectra with SpectralFitting.jl. The add-on
-uses the native detector channels, a source intensity model, and a shared
-constant linear polarization model.
+Load IXPE Stokes spectra as SpectralFitting `SpectralData` and compose the
+polarization models with any compatible SpectralFitting intensity model.
+Use SpectralFitting to assign models, bind parameters, fit, and inspect results.
 
 ## Installation
 
@@ -33,8 +33,10 @@ the checkout. Append more triplets to fit multiple detector units jointly.
 julia --project=. examples/fit_ixpe.jl path/to/du1_I.pha path/to/du1_Q.pha path/to/du1_U.pha
 ```
 
-Use explicit paths if the simulated headers point at a different CALDB directory.
-The same workflow can be run from a notebook.
+This one-detector notebook example supplies explicit response paths and shows
+the model assignments and parameter bindings. The script also ties parameters
+across detectors and fits one normalization per detector, anchored to unity
+for the lowest-numbered detector.
 
 ```julia
 using SpectralFitting
@@ -44,34 +46,43 @@ rmf = "path/to/du1.rmf"
 arf = "path/to/du1.arf"
 mrf = "path/to/du1.mrf"
 
-observation = load_ixpe([
-    IXPEFiles("path/to/du1_I.pha"; rmf, ancillary=arf),
-    IXPEFiles("path/to/du1_Q.pha"; rmf, ancillary=mrf),
-    IXPEFiles("path/to/du1_U.pha"; rmf, ancillary=mrf),
-]; energy=(2.0, 8.0))
+dI = load_ixpe("path/to/du1_I.pha"; response=rmf, ancillary=arf)
+dQ = load_ixpe("path/to/du1_Q.pha"; response=rmf, ancillary=mrf)
+dU = load_ixpe("path/to/du1_U.pha"; response=rmf, ancillary=mrf)
 
 # Set the intensity model to the one used in the simulation.
 intensity = PowerLaw(K=FitParam(0.1), a=FitParam(2.0))
-polarization = ConstantPolarization(fraction=0.1, angle=20.0)
+mI = intensity
+mQ = ConstantPolarization(dQ; angle=FitParam(20.0; lower_limit=-Inf)) * intensity
+mU = ConstantPolarization(dU; angle=FitParam(20.0; lower_limit=-Inf)) * intensity
 
-problem = ixpe_problem(observation, intensity, polarization)
+problem = FittingProblem(mI => dI, mQ => dQ, mU => dU)
+bind!(problem, (1, :K) => (2, :a1, :K) => (3, :a1, :K))
+bind!(problem, (1, :a) => (2, :a1, :a) => (3, :a1, :a))
+bind!(problem, (2, :m1, :fraction) => (3, :m1, :fraction))
+bind!(problem, (2, :m1, :angle) => (3, :m1, :angle))
+
 result = fit(problem, LevenbergMarquadt(); stat=ChiSquared())
-
-fitted = fitted_polarization(result)
-spectra = stokes_predictions(result)
-@show fitted sum(result.stats)
+display(result)
 ```
 
-`fitted.fraction` is a fraction from 0 to 1. `fitted.angle` is in degrees,
-wrapped to `[-90, 90)`. Compare the angle with the injected angle modulo
-180 degrees. `spectra` contains the native channel IDs, channel-center energies,
-observed and fitted rates, errors, and standardized residuals for each detector
-and Stokes component. To compare with an injected model at fixed parameters,
-initialize the intensity and polarization with the injected values and call
-`stokes_predictions(problem)` before fitting.
+The Q and U entries report `m1.fraction` and `m1.angle`. Compare the fitted fraction
+with the injected value and compare the position angles modulo 180 degrees.
+For channel-by-channel checks, `calculate_objective!(result, result.u)` gives the
+folded rates and `get_objective(result[2])` gives the observed Q rates. To evaluate
+at the injected values before fitting, construct the models at those values and
+use SpectralFitting's configuration and prediction functions.
+
+```julia
+config = FittingConfig(problem; stat=ChiSquared())
+predicted_I, predicted_Q, predicted_U =
+    calculate_objective!(config, SpectralFitting.get_value.(config.u0))
+```
 
 The band selection uses channel centers. Loading uses the native PHA rows,
 skips channels flagged by `QUALITY` and empty rows with zero error, and keeps
 signed Q and U values. The fit uses diagonal Gaussian errors from `STAT_ERR`.
-Each detector gets a common normalization across its I, Q, and U spectra, with
-the lowest-numbered detector fixed at unity.
+
+Since the loader returns `SpectralData`, the same `FittingProblem` can also accept
+intensity spectra from other instruments. Assign each dataset its own native
+model and bind the parameters you want to share.
