@@ -86,3 +86,42 @@ signed Q and U values. The fit uses diagonal Gaussian errors from `STAT_ERR`.
 Since the loader returns `SpectralData`, the same `FittingProblem` can also accept
 intensity spectra from other instruments. Assign each dataset its own native
 model and bind the parameters you want to share.
+
+## Energy-dependent polarization
+
+| XSPEC model | Julia model | Polarization fraction and angle |
+| --- | --- | --- |
+| `pollin` | `LinearPolarization` | `fraction + (E - 1) * fraction_slope`, `angle + (E - 1) * angle_slope` |
+| `polpow` | `PowerLawPolarization` | `fraction * E^(-fraction_index)`, `angle * E^(-angle_index)` |
+
+`E` is in keV, so `fraction` and `angle` are the values at 1 keV. Angles are in
+degrees and `angle_slope` is in degrees per keV. The models evaluate at the
+lower edge of each true-energy bin, following the XSPEC reference code.
+The energy-dependent fraction is evaluated as written, including values outside
+`[0, 1]`. Use a positive model-energy grid for the power law.
+[XSPEC pollin](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node309.html) · [XSPEC polpow](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node310.html)
+
+Use either model in the same joint fit. This example replaces the constant
+projections in the one-detector example above.
+
+```julia
+params = (
+    fraction=FitParam(0.2; upper_limit=1.0),
+    fraction_index=FitParam(0.4; lower_limit=-Inf),
+    angle=FitParam(30.0; lower_limit=-Inf),
+    angle_index=FitParam(0.1; lower_limit=-Inf),
+)
+mQ = PowerLawPolarization(dQ; params...) * intensity
+mU = PowerLawPolarization(dU; params...) * intensity
+problem = FittingProblem(intensity => dI, mQ => dQ, mU => dU)
+bind!(problem, (1, :K) => (2, :a1, :K) => (3, :a1, :K))
+bind!(problem, (1, :a) => (2, :a1, :a) => (3, :a1, :a))
+for name in (:fraction, :fraction_index, :angle, :angle_index)
+    bind!(problem, (2, :m1, name) => (3, :m1, name))
+end
+result = fit(problem, LevenbergMarquadt(); stat=ChiSquared())
+```
+
+For `LinearPolarization`, use `fraction_slope` and `angle_slope` in the model
+keywords and the bindings. Either constructor also accepts `:Q` or `:U` in
+place of an IXPE dataset.

@@ -6,6 +6,40 @@ using XRayPolarimetry
 const SF = SpectralFitting
 const XP = XRayPolarimetry
 
+@testset "XSPEC energy-dependent polarization" begin
+    energy = [0.5, 1.0, 2.0, 4.0, 8.0]
+    linear = (
+        fraction=FitParam(0.1), fraction_slope=FitParam(0.5; lower_limit=-Inf),
+        angle=FitParam(30.0; lower_limit=-Inf), angle_slope=FitParam(-11.0; lower_limit=-Inf),
+    )
+    power = (
+        fraction=FitParam(0.28), fraction_index=FitParam(-0.6; lower_limit=-Inf),
+        angle=FitParam(27.0; lower_limit=-Inf), angle_index=FitParam(0.4; lower_limit=-Inf),
+    )
+
+    # Reference factors from HEASARC's pollin, polpow, and calcpol at the lower
+    # bin edges. The linear fixture also exercises fractions below 0 and above 1.
+    @test invokemodel(energy, LinearPolarization(:Q; linear...)) ≈ [
+        -0.04883522316857351, 0.05000000000000002, 0.4728064521640331, 1.5912350325892373,
+    ]
+    @test invokemodel(energy, LinearPolarization(:U; linear...)) ≈ [
+        -0.1418277863398975, 0.08660254037844387, 0.3693968851953950, -0.16724554122824556,
+    ]
+    @test invokemodel(energy, PowerLawPolarization(:Q; power...)) ≈ [
+        0.05936940492466756, 0.1645798706418925, 0.3206665868228777, 0.5513050142522058,
+    ]
+    @test invokemodel(energy, PowerLawPolarization(:U; power...)) ≈ [
+        0.1749310030843559, 0.2265247584249853, 0.2780087087824786, 0.3314520509496882,
+    ]
+
+    source = PowerLaw()
+    expected_flux = invokemodel(energy, source)
+    for model in (LinearPolarization(:Q; linear...), PowerLawPolarization(:U; power...))
+        expected = invokemodel(energy, model) .* expected_flux
+        @test invokemodel(energy, model * source) ≈ expected
+    end
+end
+
 @testset "Native channels and modulation response" begin
     redistribution = sparse([0.8 0.1; 0.2 0.9])
     response = SF.ResponseMatrix(
@@ -20,6 +54,8 @@ const XP = XRayPolarimetry
     metadata = (detector=1, stokes=:Q)
     data = XP.prepare_spectrum("fixture", metadata, raw, response, ancillary, (2.0, 4.0))
     @test data isa SF.SpectralData
+    @test LinearPolarization(data).stokes === :Q
+    @test PowerLawPolarization(data).stokes === :Q
     @test data.spectrum.channels == [1, 0]
     @test SF.spectrum_energy(data) == [3.5, 2.5]
     @test data.data_mask == trues(2)
