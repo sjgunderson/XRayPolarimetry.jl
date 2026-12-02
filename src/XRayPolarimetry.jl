@@ -1,5 +1,6 @@
 module XRayPolarimetry
 
+import FITSFiles
 import SpectralFitting as SF
 
 export load_ixpe, ConstantPolarization, LinearPolarization, PowerLawPolarization

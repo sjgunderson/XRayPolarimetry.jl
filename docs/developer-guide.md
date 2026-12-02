@@ -43,7 +43,8 @@ errors. The loader accepts an empty `BACKFILE` or `NONE`. [IXPE data analysis gu
 | MRF | Effective area times modulation efficiency for Stokes Q or U | Read through the same OGIP ancillary reader |
 
 Explicit `response` and `ancillary` arguments take precedence. Otherwise the
-loader uses the PHA's `RESPFILE` and `ANCRFILE`. It checks the reference relative
+loader uses the PHA's `RESPFILE` and `ANCRFILE`. It reconstructs long paths
+from FITS `CONTINUE` cards before resolving them. It checks the reference relative
 to the PHA directory and checks the referenced basename in that directory.
 Use explicit paths for CALDB references or simulated files that contain paths
 from another machine.

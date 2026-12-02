@@ -2,9 +2,51 @@ using Test
 using SparseArrays
 using SpectralFitting
 using XRayPolarimetry
+import FITSFiles
 
 const SF = SpectralFitting
 const XP = XRayPolarimetry
+
+@testset "Long FITS response paths" begin
+    mktempdir() do directory
+        pha = joinpath(directory, "test_pol_du1_pha1.fits")
+        origin = "/opt/anaconda3/envs/ixpe/lib/python3.13/site-packages/ixpeobssim/ca"
+        rmf_name = "du1_v012.rmf"
+        arf_name = "du1_v012.arf"
+        cards = FITSFiles.Card[
+            FITSFiles.Card("EXTNAME", "SPECTRUM"),
+            FITSFiles.Card("LONGSTRN", "OGIP 1.0"),
+            parse(FITSFiles.Card, rpad("RESPFILE= '$origin&'", 80)),
+            parse(FITSFiles.Card, rpad("CONTINUE  'ldb/ixpe/gpd/cpf/rmf/&'", 80)),
+            parse(FITSFiles.Card, rpad("CONTINUE  '$rmf_name' / Redistribution", 80)),
+            parse(FITSFiles.Card, rpad("ANCRFILE= '$origin&'", 80)),
+            parse(FITSFiles.Card, rpad("CONTINUE  'ldb/ixpe/gpd/cpf/arf/$arf_name'", 80)),
+        ]
+        open(pha, "w") do io
+            write(io, FITSFiles.HDU(FITSFiles.Primary))
+            write(io, FITSFiles.HDU(FITSFiles.Bintable, (CHANNEL=Int16[0],), cards))
+        end
+
+        header = SF.read_fits_header(pha)
+        rmf_ref, arf_ref = XP.response_references(pha, header, (nothing, nothing))
+        @test rmf_ref == origin * "ldb/ixpe/gpd/cpf/rmf/" * rmf_name
+        @test arf_ref == origin * "ldb/ixpe/gpd/cpf/arf/" * arf_name
+        @test XP.response_references(pha, cards, (nothing, nothing)) == (rmf_ref, arf_ref)
+        fragments = Dict("RESPFILE" => origin * "&", "ANCRFILE" => origin * "&")
+        @test XP.response_references(pha, fragments, (nothing, nothing)) == (rmf_ref, arf_ref)
+        @test XP.response_references(pha, header, ("override.rmf", nothing)) == ("", arf_ref)
+
+        rmf = touch(joinpath(directory, rmf_name))
+        arf = touch(joinpath(directory, arf_name))
+        @test XP.response_path(pha, nothing, rmf_ref, "RESPFILE", "response") == rmf
+        @test XP.response_path(pha, nothing, arf_ref, "ANCRFILE", "ancillary") == arf
+        @test XP.response_references(pha, Dict("RESPFILE" => rmf_name), (nothing, nothing)) ==
+              (rmf_name, "")
+
+        literal = FITSFiles.Card[parse(FITSFiles.Card, rpad("RESPFILE= 'a&'", 80))]
+        @test XP.continued_path(literal, "RESPFILE") == "a&"
+    end
+end
 
 @testset "XSPEC energy-dependent polarization" begin
     energy = [0.5, 1.0, 2.0, 4.0, 8.0]

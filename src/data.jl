@@ -29,9 +29,10 @@ function load_ixpe(pha::AbstractString; response=nothing, ancillary=nothing, ene
     background in ("", "NONE") ||
         throw(ArgumentError("$pha links a background spectrum. Supply a prepared background-subtracted or background-free PHA."))
 
-    rmf_path = response_path(pha, response, get(header, "RESPFILE", ""), "RESPFILE", "response")
+    rmf_ref, ancillary_ref = response_references(pha, header, (response, ancillary))
+    rmf_path = response_path(pha, response, rmf_ref, "RESPFILE", "response")
     ancillary_path = response_path(
-        pha, ancillary, get(header, "ANCRFILE", ""), "ANCRFILE", "ancillary",
+        pha, ancillary, ancillary_ref, "ANCRFILE", "ancillary",
     )
     validate_response_suffixes(rmf_path, ancillary_path, stokes)
 
@@ -39,6 +40,42 @@ function load_ixpe(pha::AbstractString; response=nothing, ancillary=nothing, ene
     rmf = SF.OGIP.read_rmf(rmf_path)
     area = SF.OGIP.read_ancillary_response(ancillary_path)
     return prepare_spectrum(pha, (; detector, stokes), spectrum, rmf, area, energy)
+end
+
+function response_references(pha, header, overrides)
+    keywords = ("RESPFILE", "ANCRFILE")
+    if header isa AbstractVector{<:FITSFiles.Card}
+        cards = header
+    else
+        values = map(keywords, overrides) do keyword, override
+            isnothing(override) ? get(header, keyword, "") : ""
+        end
+        # FITSIO can return just the first card of a continued string.
+        any(value -> value isa AbstractString && endswith(rstrip(value), '&'), values) ||
+            return values
+        cards = open(pha) do io
+            read(io, FITSFiles.HDU)
+            read(io, FITSFiles.HDU).cards
+        end
+    end
+    return map(keywords, overrides) do keyword, override
+        isnothing(override) ? continued_path(cards, keyword) : ""
+    end
+end
+
+function continued_path(cards, keyword)
+    first_card = findfirst(card -> card.key == keyword, cards)
+    isnothing(first_card) && return ""
+
+    # FITSFiles parses each fragment and records its continuation marker
+    # separately. In its 0.3 releases get(cards, keyword) returns one fragment.
+    last_card = first_card
+    while last_card < lastindex(cards) && cards[last_card].format.ampr > 0 &&
+            cards[last_card + 1] isa FITSFiles.Card{FITSFiles.Continue}
+        last_card += 1
+    end
+    value = join(card.value for card in view(cards, first_card:last_card))
+    return cards[last_card].format.ampr > 0 ? value * "&" : value
 end
 
 function response_path(pha, override, reference, keyword, argument)
