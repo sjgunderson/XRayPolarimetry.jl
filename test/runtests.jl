@@ -63,6 +63,14 @@ end
     @test SF.make_objective(layout, data) == [-2.0, 1.5]
     @test SF.make_objective_variance(layout, data) == [0.25, 1.0]
     @test SF.response_matrix(data) ≈ redistribution[[2, 1], :] * sparse([2.0 0.0; 0.0 3.0])
+    data.data_mask[2] = false
+    curve = only(XP._stokes_plot_series(data, (1,)))
+    @test (curve.detector, curve.stokes) == (1, :Q)
+    @test curve.energy == [3.5] && curve.low == [3.0] && curve.high == [4.0]
+    @test curve.observed == [-2.0] && curve.error == [0.5] && isnothing(curve.model)
+    @test_throws ArgumentError XP._stokes_plot_series((data,), (2,))
+    @test_throws ArgumentError plot_stokes(data; residuals=true)
+    data.data_mask[2] = true
     SF.set_units!(data, SF.SpectralUnits._counts())
     layout = SF.with_units(SF.ContiguouslyBinned(), SF.preferred_units(data, ChiSquared()))
     @test SF.make_objective(layout, data) == [-4.0, 3.0]
@@ -112,4 +120,16 @@ end
     prediction = calculate_objective!(result, result.u)
     matches = map((pred, data) -> isapprox(pred, data.spectrum.data; atol=1e-5), prediction, spectra)
     @test all(matches)
+
+    curves = XP._stokes_plot_series(result, (1,))
+    @test [c.stokes for c in curves] == [:I, :Q, :U]
+    @test all(<(0), curves[3].observed)
+    @test all(i -> curves[i].model ≈ prediction[i], 1:3)
+    @test sum(abs2, (curves[3].observed .- curves[3].model) ./ curves[3].error) ≈ result.stats[3]
+    saved_model = copy(curves[3].model)
+    changed = copy(result.u)
+    changed[1] *= 2
+    new_prediction = calculate_objective!(result, changed)
+    @test new_prediction[3] ≈ 2 .* saved_model
+    @test curves[3].model == saved_model
 end

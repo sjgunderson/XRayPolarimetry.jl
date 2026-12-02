@@ -135,6 +135,65 @@ intensity spectra from other instruments. Assign each dataset its own native
 model and bind the parameters you want to share. If you change the intensity
 model in the example, update the `bindall!` selectors to match its parameters.
 
+## Plot the Stokes spectra
+
+Install CairoMakie 0.15 in your Julia environment to activate the built-in
+plotting extension. Use the `spectra` and `result` from the fit above.
+
+```julia
+using XRayPolarimetry, CairoMakie
+
+data_figure = plot_stokes(spectra)
+fit_figure = plot_stokes(result; residuals=true)
+du2_figure = plot_stokes(result; detectors=(2,))
+
+display(fit_figure)
+save("ixpe-stokes-fit.pdf", fit_figure)
+```
+
+The figure stacks I, Q, and U in that order with a shared energy axis.
+The DU colors stay fixed across panels and detector selections. Data
+points use the active detector-channel centers and their supplied errors.
+Use `errorbars=false` to hide the error bars. Q and U use linear axes with
+zero reference lines.
+
+For a fit, horizontal bin segments show each detector's folded prediction
+in its stored units. The segments stop at the original bin edges. Set
+`residuals=true` to add a second column with `(data - model) / σ` for each
+Stokes component.
+
+### Additional plots with SpectralGrouping
+
+If [SpectralGrouping.jl](https://github.com/sjgunderson/SpectralGrouping.jl)
+is installed, pass the same IXPE `SpectralData` and native fit result to
+its plotting tools. This gives you wavelength or frequency axes,
+configurable layouts, and additional residual views. In the nine-spectrum
+workflow, indices `2`, `5`, and `8` are Q from DU1, DU2, and DU3.
+
+```julia
+using SpectralGrouping, CairoMakie
+
+q_overlay = SpectralGrouping.plot_data(
+    spectra[[2, 5, 8]];
+    xaxis=:wavelength, normalization=:rate, combine=:none, legend=true,
+)
+du2_q = SpectralGrouping.plot_fit(
+    result;
+    index=5, xaxis=:wavelength, normalization=:rate, res=1, residual_stat=:chi2,
+)
+du1_i_unfolded = SpectralGrouping.plot_unfold(result; index=1, xaxis=:energy)
+
+display(q_overlay.figure)
+display(du2_q.figure)
+```
+
+`res=1` shows standardized residuals for the selected fit slice. Use
+`SpectralGrouping.plot_curves` with the same analysis options to access
+the numerical curves without a graphics backend. Keep each overlay or
+combination within one Stokes component. Use `plot_unfold` on I for the
+intensity flux view and the Gaussian `residual_stat=:chi2` for the signed
+Q and U fit residuals. [SpectralGrouping plotting guide](https://github.com/sjgunderson/SpectralGrouping.jl/blob/main/docs/plotting.md)
+
 ## Energy-dependent polarization
 
 | XSPEC model | Julia model | Polarization fraction and angle |

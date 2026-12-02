@@ -13,6 +13,8 @@ parameters, and returns the fit results.
 | [src/XRayPolarimetry.jl](../src/XRayPolarimetry.jl) | Public exports and package includes |
 | [src/data.jl](../src/data.jl) | `load_ixpe`, FITS metadata, response validation, channel alignment, rate preparation, and statistic dispatch |
 | [src/models.jl](../src/models.jl) | Native multiplicative models and their `invoke!` methods |
+| [src/plotting.jl](../src/plotting.jl) | IXPE detector selection and native data, error, and prediction extraction |
+| [ext/XRayPolarimetryMakieExt.jl](../ext/XRayPolarimetryMakieExt.jl) | Optional rendering of Stokes spectra and residuals |
 | [examples/fit_ixpe.jl](../examples/fit_ixpe.jl) | Native model–dataset assignment, parameter ties, and detector cross-normalizations |
 | [test/runtests.jl](../test/runtests.jl) | Reference polarization factors, response and variance checks, and synthetic joint parameter recovery |
 | [Project.toml](../Project.toml) | Julia and SpectralFitting compatibility and the test target |
@@ -249,6 +251,29 @@ The copy retains predictions for comparison across calls that reuse
 SpectralFitting's output buffers. If the model was evaluated before
 fitting, record the free-parameter vector used for the reference so the
 comparison can be reproduced.
+
+## Plotting
+
+[The README plotting workflow](../README.md#plot-the-stokes-spectra) uses
+`plot_stokes` with either the loaded spectra or a native fit result. The
+plot data extraction in `src/plotting.jl` uses the IXPE tag and detector
+metadata. For a fit result, it reads the observed objectives and their
+variances from the fitting configuration and evaluates the fitted vector
+once through SpectralFitting. Predictions are copied so later evaluations
+can reuse the fitter's buffers. Each output carries its original active
+channel edges, detector ID, and Stokes tag.
+
+The Makie extension arranges the detector-energy curves in Stokes order and
+links their x axes. It draws signed values on linear axes and uses one
+horizontal model segment per active channel, which preserves masked gaps.
+The optional residual column uses the same observed values, model
+predictions, and marginal errors as the fit. Construct a new fit result
+after changing the masks or units of the fitted datasets.
+
+Makie is a weak dependency. Loading a backend such as CairoMakie activates
+the rendering methods. The loaded objects also work with SpectralGrouping's
+plotting API when that package is installed. For a combined fit, keep the
+original dataset index when selecting one spectrum in SpectralGrouping.
 
 ## Tests and collaboration workflow
 
