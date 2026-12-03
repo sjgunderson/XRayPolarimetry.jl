@@ -80,3 +80,73 @@ function _bind_ixpe_intensity!(problem, models, intensity)
         end
     end
 end
+
+"""
+    ixpe_model(problem, detector, stokes)
+    ixpe_model(result, detector, stokes)
+
+Get the native SpectralFitting model for one detector and Stokes component,
+for example `ixpe_model(problem, 2, :Q)`. A problem's model shares its
+`FitParam` objects, including the source of each binding. Changes to a
+parameter's value, bounds, or frozen status affect the next evaluation or fit.
+
+A fit result returns an independent model with the fitted values. Use
+[`update_ixpe_models!`](@ref) to apply those values to the problem.
+"""
+function ixpe_model(problem::SF.FittingProblem, detector::Integer, stokes::Symbol)
+    index = _ixpe_model_index(problem, detector, stokes)
+    parameters, _, bindings = SF.parameter_vector_symbols_and_bindings(problem)
+    return SF.remake_with_parameters(problem.model[index], parameters[bindings[index]])
+end
+
+function ixpe_model(result::SF.FitResult, detector::Integer, stokes::Symbol)
+    config = result.config
+    index = _ixpe_model_index(config.prob, detector, stokes)
+    model = copy(config.prob.model[index])
+    values = _ixpe_fitted_values(result)
+    return _set_ixpe_model_values!(model, values, config.parameter_bindings[index])
+end
+
+function _ixpe_model_index(problem, detector, stokes)
+    detector in 1:3 || throw(ArgumentError("IXPE detector IDs must be 1, 2, or 3."))
+    stokes in STOKES || throw(ArgumentError("Select :I, :Q, or :U."))
+    indices = findall(problem.data.d) do data
+        data isa IXPEData && data.user_data.detector == detector && data.user_data.stokes === stokes
+    end
+    isempty(indices) && throw(ArgumentError("No model for IXPE DU$detector Stokes $stokes."))
+    length(indices) == 1 ||
+        throw(ArgumentError("More than one model matches IXPE DU$detector Stokes $stokes."))
+    return only(indices)
+end
+
+"""
+    update_ixpe_models!(result)
+
+Apply the fitted values from a joint fit containing IXPE spectra to its
+native `FittingProblem`, and return that problem. The original parameter
+objects and bindings are retained. Use the updated problem to edit the
+models, plot the current predictions, or start another fit.
+"""
+function update_ixpe_models!(result::SF.FitResult)
+    config = result.config
+    problem = config.prob
+    any(data -> data isa IXPEData, problem.data.d) ||
+        throw(ArgumentError("The fit result must contain IXPE spectra."))
+    values = _ixpe_fitted_values(result)
+    for (model, indices) in zip(problem.model.m, config.parameter_bindings)
+        _set_ixpe_model_values!(model, values, indices)
+    end
+    return problem
+end
+
+function _ixpe_fitted_values(result)
+    cache = deepcopy(result.config.parameter_cache)
+    return SF.update_free_parameters!(cache, result.u)
+end
+
+function _set_ixpe_model_values!(model, values, indices)
+    for (parameter, index) in zip(SF.parameter_vector(model), indices)
+        SF.set_value!(parameter, values[index])
+    end
+    return model
+end
