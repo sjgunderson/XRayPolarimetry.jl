@@ -13,6 +13,7 @@ parameters, and returns the fit results.
 | [src/XRayPolarimetry.jl](../src/XRayPolarimetry.jl) | Public exports and package includes |
 | [src/data.jl](../src/data.jl) | `load_ixpe`, FITS metadata, response validation, channel alignment, rate preparation, and statistic dispatch |
 | [src/models.jl](../src/models.jl) | Native multiplicative models and their `invoke!` methods |
+| [src/fit-problem.jl](../src/fit-problem.jl) | Native IXPE model assignments and parameter bindings |
 | [src/plotting.jl](../src/plotting.jl) | IXPE detector selection and native data, error, and prediction extraction |
 | [ext/XRayPolarimetryMakieExt.jl](../ext/XRayPolarimetryMakieExt.jl) | Optional rendering of Stokes spectra and residuals |
 | [examples/fit_ixpe.jl](../examples/fit_ixpe.jl) | Native model–dataset assignment, parameter ties, and detector cross-normalizations |
@@ -214,11 +215,13 @@ The two power-law parameters, the fraction and angle, and the separate
 scales for DU2 and DU3 give the constant-polarization example six free
 parameters.
 
-The [command-line script](../examples/fit_ixpe.jl) uses the same expressions.
-It sorts input files by detector and Stokes tag, checks for a complete
-triplet per detector, and anchors the lowest-numbered detector present.
-Use `SpectralFitting.details(problem)` to inspect the parameter assignments
-when changing the model expression.
+The [command-line script](../examples/fit_ixpe.jl) sorts input files by
+detector and Stokes tag and passes them to `build_ixpe_problem`. The
+helper preserves the supplied order, checks for a complete triplet per
+detector, and anchors the lowest-numbered detector present. It uses native
+`bind!` calls for the shared parameters. Use
+`SpectralFitting.details(problem)` to inspect the resulting parameter
+assignments.
 [SpectralFitting parameter bindings](https://juliaastro.org/SpectralFitting/stable/parameters/)
 
 The examples use the native `ChiSquared()` statistic with the prepared

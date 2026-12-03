@@ -146,6 +146,33 @@ end
     end
     i, q, u = spectra
     source = PowerLaw(K=FitParam(0.3), a=FitParam(1.7))
+
+    @testset "IXPE problem helper" begin
+        du2 = map(spectra) do data
+            du2_data = deepcopy(data)
+            du2_data.user_data = (detector=2, stokes=data.user_data.stokes)
+            du2_data
+        end
+        ordered = (du2[3], i, q, du2[1], u, du2[2])
+        power_pol(data) = PowerLawPolarization(data; angle_index=FitParam(0.0; frozen=true))
+        shared = (:fraction, :fraction_index, :angle)
+
+        joint = XP.build_ixpe_problem(ordered, source, power_pol, shared)
+        @test joint isa FittingProblem
+        @test joint.data.d === ordered
+        @test length(FittingConfig(joint).u0) == 6
+        @test SF.isfree(joint.model.m[4].m1.value)
+        @test SF.isfrozen(joint.model.m[2].m1.value)
+        @test SF.get_value(joint.model.m[2].m1.value) == 1.0
+        @test SF.isfrozen(joint.model.m[3].m2.angle_index)
+        @test_throws ArgumentError XP.build_ixpe_problem((i, q), source, power_pol, shared)
+
+        # Multiplicative source components have different labels in I and Q/U.
+        composite = Constant(value=FitParam(1.0)) * source
+        joint = XP.build_ixpe_problem(ordered, composite, power_pol, shared)
+        @test length(FittingConfig(joint).u0) == 7
+    end
+
     qmodel = ConstantPolarization(q; angle=FitParam(-25.0; lower_limit=-Inf)) * source
     umodel = ConstantPolarization(u; angle=FitParam(-25.0; lower_limit=-Inf)) * source
     problem = FittingProblem(source => i, qmodel => q, umodel => u)

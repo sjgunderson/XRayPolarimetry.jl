@@ -66,12 +66,12 @@ expected = [(du, stokes) for du in 1:3 for stokes in (:I, :Q, :U)]
 @assert [(d.user_data.detector, d.user_data.stokes) for d in spectra] == expected
 ```
 
-Build one native `FittingProblem` for the nine spectra. The helper below lives
-in your notebook and is reused in the energy-dependent and custom examples.
-It shares the source parameters across all nine spectra and the polarization
-parameters across the six Q and U spectra. Each detector has one common
-normalization for its triplet. DU1 is fixed at unity to anchor the source
-normalization, while DU2 and DU3 each get a free scale.
+Pass the spectra to `build_ixpe_problem` to create a native
+`FittingProblem`. The helper shares the free source parameters across all
+nine spectra and the named free polarization parameters across the six
+Q and U spectra. Each detector has one normalization for its triplet.
+DU1 is fixed at unity to anchor the source normalization, while DU2 and
+DU3 each get a free scale.
 
 | Detector | I / Q / U dataset indices | Cross-normalization |
 | --- | --- | --- |
@@ -80,31 +80,6 @@ normalization, while DU2 and DU3 each get a free scale.
 | DU3 | 7 / 8 / 9 | One free scale shared by its triplet |
 
 ```julia
-function build_ixpe_problem(spectra, intensity, polarization, polarization_parameters)
-    models = map(spectra) do data
-        scale = Constant(value=FitParam(1.0; frozen=data.user_data.detector == 1))
-        if data.user_data.stokes === :I
-            return scale * intensity
-        end
-        return scale * (polarization(data) * intensity)
-    end
-    problem = FittingProblem(map(=>, models, spectra)...)
-
-    # :a1 is the PowerLaw component in each of the nine models.
-    bindall!(problem, (:a1, :K), (:a1, :a))
-
-    # :m2 is the polarization component. Use DU1 Q as the reference.
-    for i in (3, 5, 6, 8, 9), name in polarization_parameters
-        bind!(problem, (2, :m2, name) => (i, :m2, name))
-    end
-
-    # :m1 is the cross-normalization. Tie Q and U to I within each free detector.
-    for i in (4, 7)
-        bind!(problem, (i, :m1, :value) => (i + 1, :m1, :value) => (i + 2, :m1, :value))
-    end
-    return problem
-end
-
 # Set the intensity model to the one used in the simulation.
 intensity = PowerLaw(K=FitParam(0.1), a=FitParam(2.0))
 constant_pol(data) = ConstantPolarization(data; angle=FitParam(20.0; lower_limit=-Inf))
@@ -132,8 +107,8 @@ signed Q and U values. The fit uses diagonal Gaussian errors from `STAT_ERR`.
 
 Since the loader returns `SpectralData`, the same `FittingProblem` can also accept
 intensity spectra from other instruments. Assign each dataset its own native
-model and bind the parameters you want to share. If you change the intensity
-model in the example, update the `bindall!` selectors to match its parameters.
+model and bind the parameters you want to share through the SpectralFitting
+interface.
 
 ## Plot the Stokes spectra
 
@@ -229,6 +204,10 @@ For `LinearPolarization`, use `fraction_slope` and `angle_slope` in the model
 keywords and the bindings. Either constructor also accepts `:Q` or `:U` in
 place of an IXPE dataset.
 
+For power-law polarization with one fitted angle at all energies, set
+`angle_index=FitParam(0.0; frozen=true)` and pass
+`(:fraction, :fraction_index, :angle)` to `build_ixpe_problem`.
+
 ## User-defined polarization model
 
 This example fits a Gaussian feature in the polarization fraction. `baseline`
@@ -294,7 +273,7 @@ u = SF.invokemodel(edges, GaussianPolarization(:U; angle=SF.FitParam(0.0)))
 @assert all(iszero, u)
 ```
 
-Reuse `spectra`, `intensity`, and the notebook helper from the
+Reuse `spectra` and `intensity` from the
 [three-detector workflow](#fit-simulated-data-with-all-three-ixpe-detectors).
 The Q and U projections share the Gaussian model's three fitted parameters
 across all detectors.
