@@ -178,7 +178,7 @@ function prepare_spectrum(pha, metadata, spectrum, response, ancillary, energy)
             throw(ArgumentError("$pha channel $channel has invalid signal or STAT_ERR."))
         end
     end
-    any(data.data_mask) || throw(ArgumentError("$pha has no usable channels in $lower–$upper keV."))
+    any(data.data_mask) || throw(ArgumentError("$pha has no usable channels in $(lower)–$(upper) keV."))
     return data
 end
 
