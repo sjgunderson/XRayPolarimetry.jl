@@ -7,6 +7,46 @@ import FITSFiles
 const SF = SpectralFitting
 const XP = XRayPolarimetry
 
+function write_stokes_fixture(spectrum_at, path, axes; methods=zeros(Int32, length(axes)))
+    dimensions = length(axes)
+    points = reverse(vec(collect(Iterators.product(axes...))))
+    order = (3, 1, 2)
+    locations = Matrix{Float32}(undef, 3 * length(points), dimensions)
+    fluxes = Matrix{Float32}(undef, 3 * length(points), 2)
+    for (j, point) in enumerate(points)
+        spectrum = spectrum_at(point)
+        for (k, stokes) in enumerate(order)
+            row = 3 * (j - 1) + k
+            locations[row, :] .= point
+            fluxes[row, :] .= (spectrum[stokes], 2 * spectrum[stokes])
+        end
+    end
+    counts = Int32[length(axis) for axis in axes]
+    values = zeros(Float32, dimensions, maximum(counts))
+    for (i, axis) in enumerate(axes)
+        values[i, 1:length(axis)] .= axis
+    end
+    open(path, "w") do io
+        primary = FITSFiles.Card[
+            FITSFiles.Card("NXFLTEXP", 3), FITSFiles.Card("REDSHIFT", true),
+        ]
+        for (k, stokes) in enumerate(order)
+            push!(primary, FITSFiles.Card("XFXP000$k", "Stokes:$(stokes-1)"))
+        end
+        write(io, FITSFiles.HDU(FITSFiles.Primary, missing, primary))
+        write(io, FITSFiles.HDU(FITSFiles.Bintable,
+            (METHOD=methods, NUMBVALS=counts, VALUE=values),
+            FITSFiles.Card[FITSFiles.Card("EXTNAME", "PARAMETERS"),
+                FITSFiles.Card("NINTPARM", dimensions), FITSFiles.Card("NADDPARM", 0)]))
+        write(io, FITSFiles.HDU(FITSFiles.Bintable,
+            (ENERG_LO=Float32[2, 4], ENERG_HI=Float32[4, 8]),
+            FITSFiles.Card[FITSFiles.Card("EXTNAME", "ENERGIES")]))
+        write(io, FITSFiles.HDU(FITSFiles.Bintable,
+            (PARAMVAL=locations, INTPSPEC=fluxes),
+            FITSFiles.Card[FITSFiles.Card("EXTNAME", "SPECTRA")]))
+    end
+end
+
 @testset "Long FITS response paths" begin
     mktempdir() do directory
         pha = joinpath(directory, "test_pol_du1_pha1.fits")
@@ -230,42 +270,13 @@ end
     @testset "STDisc FITS tables and joint model" begin
         mktempdir() do directory
             @test_throws ArgumentError load_stdisc_tables(directory)
-            table_sizes = [0.25, 1.0]
-            gammas = [1.5, 2.5]
-            inclinations = [0.5, 1.0]
-            points = reverse(vec(collect(Iterators.product(table_sizes, gammas, inclinations))))
-            tables_order = (3, 1, 2)
+            axes = ([0.25, 1.0], [1.5, 2.5], [0.5, 1.0])
             for (basis, filename) in enumerate(XP.STDISC_FILENAMES)
-                locations = Matrix{Float32}(undef, 3 * length(points), 3)
-                fluxes = Matrix{Float32}(undef, 3 * length(points), 2)
-                for (j, (size, gamma, mu)) in enumerate(points)
+                write_stokes_fixture(joinpath(directory, filename), axes; methods=Int32[1, 0, 0]) do point
+                    size, gamma, mu = point
                     continuum = 10 + log2(4 * size) + gamma + mu
                     values = ((continuum, -2, 3), (continuum + 2, 0, 1), (continuum + 4, -3, 7))
-                    for (k, stokes) in enumerate(tables_order)
-                        row = 3 * (j - 1) + k
-                        locations[row, :] .= (size, gamma, mu)
-                        fluxes[row, :] .= (values[basis][stokes], 2 * values[basis][stokes])
-                    end
-                end
-                open(joinpath(directory, filename), "w") do io
-                    primary = FITSFiles.Card[
-                        FITSFiles.Card("NXFLTEXP", 3), FITSFiles.Card("REDSHIFT", true),
-                    ]
-                    for (k, stokes) in enumerate(tables_order)
-                        push!(primary, FITSFiles.Card("XFXP000$k", "Stokes:$(stokes-1)"))
-                    end
-                    write(io, FITSFiles.HDU(FITSFiles.Primary, missing, primary))
-                    write(io, FITSFiles.HDU(FITSFiles.Bintable,
-                        (METHOD=Int32[1, 0, 0], NUMBVALS=Int32[2, 2, 2],
-                         VALUE=Float32[0.25 1; 1.5 2.5; 0.5 1]),
-                        FITSFiles.Card[FITSFiles.Card("EXTNAME", "PARAMETERS"),
-                            FITSFiles.Card("NINTPARM", 3), FITSFiles.Card("NADDPARM", 0)]))
-                    write(io, FITSFiles.HDU(FITSFiles.Bintable,
-                        (ENERG_LO=Float32[2, 4], ENERG_HI=Float32[4, 8]),
-                        FITSFiles.Card[FITSFiles.Card("EXTNAME", "ENERGIES")]))
-                    write(io, FITSFiles.HDU(FITSFiles.Bintable,
-                        (PARAMVAL=locations, INTPSPEC=fluxes),
-                        FITSFiles.Card[FITSFiles.Card("EXTNAME", "SPECTRA")]))
+                    return values[basis]
                 end
             end
 
@@ -298,6 +309,75 @@ end
             @test all(<(0), folded[1])
             @test all(>(0), folded[2])
             @test all(<(0), folded[3])
+        end
+    end
+
+    @testset "STOKES cone, bowl, and torus reflection" begin
+        mktempdir() do directory
+            nested = mkdir(joinpath(directory, "tables"))
+            geometry = ([1.5, 2.5], [0.5, 0.875], [45.0, 75.0])
+            bases = ("iso-UNPOL", "iso-VRPOL", "iso-45DEG")
+            values = ((2.0, -1.0, 0.5), (4.0, -2.0, 0.25), (8.0, -3.0, 0.0))
+            edges = [2.0, 4.0, 8.0]
+            K = FitParam(1e-13)
+
+            @test_throws ArgumentError load_stcone_tables(directory; beta=1)
+            @test_throws ArgumentError load_stcone_tables(directory)
+            for (basis, spectrum) in zip(bases, values)
+                path = joinpath(nested, "stokes-n-$basis-cone.fits")
+                write_stokes_fixture(_ -> spectrum, path, (geometry..., [2.0], [1.0, 2.0], [1.0]))
+            end
+            cone = load_stcone_tables(directory)
+            @test_throws ArgumentError STCone(cone, :I; xi0=FitParam(5.0))
+            neutral_factor = 76.394372684
+            rotated = STCone(cone, :Q; K, polarization_fraction=FitParam(0.5),
+                             polarization_angle=FitParam(45.0), position_angle=FitParam(45.0))
+            @test invokemodel(edges, rotated) ≈ -0.25 * neutral_factor .* [1, 2]
+            joint = build_ixpe_problem(spectra, data -> STCone(cone, data; K))
+            q_cone = ixpe_model(joint, 1, :Q).a1
+            @test q_cone isa STCone && q_cone.stokes === :Q
+            @test q_cone.photon_index === ixpe_model(joint, 1, :I).a1.photon_index
+            @test copy(q_cone).tables === cone
+            config = FittingConfig(joint)
+            folded = calculate_objective!(config, SF.get_value.(config.u0))
+            @test all(<(0), folded[2])
+
+            write_stokes_fixture(joinpath(directory, "stokes-xi-slab-bowl-beta-2.fits"),
+                                 (geometry..., [5.0, 100.0], [1.0, 2.0])) do point
+                xi0, rho = point[4:5]
+                return xi0 / 10 + rho, -rho, 0.0
+            end
+            bowl = load_stbowl_tables(directory; ionization=:partial, beta=-2, illumination=:slab)
+            bowl_model = STBowl(bowl, :I; K, xi0=FitParam(52.5))
+            @test SF.isfrozen(bowl_model.polarization_fraction)
+            @test invokemodel(edges, bowl_model) ≈ 6.75 .* [1, 2]
+
+            torus_axes = (geometry[1:2]..., [0.0, 1.0])
+            for (basis, spectrum) in zip(bases, values)
+                write_stokes_fixture(_ -> spectrum, joinpath(directory, "stokes-i-$basis-torus.fits"),
+                                     (torus_axes..., [2.0], [1.0, 2.0], [1.0]))
+                write_stokes_fixture(_ -> spectrum, joinpath(directory, "stokes-xi-$basis-ctorus-beta6.fits"),
+                                     (torus_axes..., [5.0, 100.0]))
+            end
+            write(joinpath(directory, "visibility_line.txt"), "Theta\\rho 1 2\n0 0 0\n30 40 30\n60 70 60\n90 90 90\n")
+            write(joinpath(directory, "visibility_line_c.txt"), "0 0\n30 60\n60 90\n90 90\n")
+
+            elliptical = load_sttorus_tables(directory; ionization=:fully_ionized)
+            @test XP._physical_opening(elliptical.visibility, 0.0, 1.5, 60.0) ≈ 55.0
+            common = (K=FitParam(1e-13), cos_incl=FitParam(0.5), rho=FitParam(1.5),
+                      xi0=FitParam(-100.0; frozen=true))
+            blocked = STTorus(elliptical, :I; common..., opening=FitParam(0.0), include_primary=true)
+            visible = STTorus(elliptical, :I; common..., opening=FitParam(0.5), include_primary=true)
+            reflection = 2 * (100 / 5e4) .* [1, 2]
+            @test invokemodel(edges, blocked) ≈ reflection
+            primary = 1e-13 * 0.1 * 100 * 6.241509e8 / (4π * log(251.18864 / 0.079432823))
+            @test invokemodel(edges, visible) ≈ reflection + primary .* [1/2 - 1/4, 1/4 - 1/8] rtol=1e-10
+
+            circular = load_sttorus_tables(directory; shape=:circular, ionization=:partial, beta=6)
+            @test XP._physical_opening(circular.visibility, 0.5, -1.0, 90.0) ≈ 75.0
+            circular_model = STTorus(circular, :U; K)
+            @test SF.isfrozen(circular_model.rho) && circular_model.rho.value == -1.0
+            @test invokemodel(edges, circular_model) ≈ 0.5 .* [1, 2]
         end
     end
 

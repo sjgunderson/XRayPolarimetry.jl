@@ -2,7 +2,7 @@
 
 Load IXPE Stokes spectra as SpectralFitting `SpectralData`. Compose the
 multiplicative polarization models with a compatible intensity model, or fit
-additive Stokes spectra from distant disc reflection.
+additive Stokes spectra from disc, cone, bowl, or torus reflection.
 Use SpectralFitting to assign models, bind parameters, fit, and inspect results.
 
 See the [implementation and review guide](docs/developer-guide.md) for the data
@@ -248,6 +248,9 @@ To move an existing fit from `E0` to `new_E0`, multiply `fraction` by
 
 ## Fit polarized disc reflection with `stdisc`
 
+**The disc, cone, bowl, and torus reflection models are experimental. Their
+APIs and numerical behavior are subject to change as they are validated against XSPEC.**
+
 `STDisc` is an additive model for distant, nearly neutral disc reflection. It
 uses three external FITS tables. Install them with HEASARC's `ftgetmodeldata`
 or use the author's archive and extract it into a directory of your choice.
@@ -280,9 +283,62 @@ The model selects I, Q, or U from each spectrum's metadata. The fit shares the
 disc parameters across all detectors and keeps one cross-normalization per
 detector triplet, with DU1 fixed at unity. The polarization fraction and angle
 in `STDisc` refer to the illuminating source. Record the table versions or file
-checksums when comparing the fit across installations. The Julia implementation
-is experimental pending a numerical comparison using the published tables and
-XSPEC. [XSPEC `stdisc` reference](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node271.html)
+checksums when comparing the fit across installations. [XSPEC `stdisc` reference](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node271.html)
+
+## Fit cone, bowl, or torus reflection
+
+Each geometry has its own published STOKES tables. Use HEASARC's model-data
+installation instructions or extract the appropriate author's archive. Pass
+the HEASoft model-data directory or the root of the extracted archive. Files
+can sit directly in that directory or in its `tables/` subdirectory. Calling a
+loader without a path checks `MDATADIR` and the standard HEASoft model-data
+directory. [HEASARC spectral model file installation instructions](https://heasarc.gsfc.nasa.gov/docs/software/xspec/modeldata.html)
+
+| XSPEC model | Julia loader and model | Author's archive |
+| --- | --- | --- |
+| `stcone` | `load_stcone_tables` and `STCone` | [Cone](https://doi.org/10.6084/m9.figshare.32287641) |
+| `stbowl` | `load_stbowl_tables` and `STBowl` | [Bowl](https://doi.org/10.6084/m9.figshare.32287653) |
+| `sttorus` | `load_sttorus_tables` and `STTorus` | [Torus](https://doi.org/10.6084/m9.figshare.32287626) and [visibility files](https://github.com/jpodgorny/stokes_torus#required-files) |
+
+The loaders default to neutral, isotropically illuminated tables. The default
+cone files are `stokes-n-iso-UNPOL-cone.fits`, `stokes-n-iso-VRPOL-cone.fits`,
+and `stokes-n-iso-45DEG-cone.fits`. Replace `cone` in these filenames with
+`bowl`, `torus`, or `ctorus` for the other geometries. The torus additionally
+requires `visibility_line.txt` for `shape=:elliptical` (the default) or
+`visibility_line_c.txt` for `shape=:circular`.
+
+Select different tables using the loader keywords. `ionization=:partial`
+uses the files with `stokes-xi-` and `-beta2.fits` by default. Set `beta` to
+`-2`, `2`, or `6` to select a fixed ionization profile. `ionization=:fully_ionized`
+uses `stokes-i-` files. `illumination=:slab` uses the corresponding `slab` table
+in place of the three isotropic basis tables. A missing-file error lists the
+exact files for the selected options.
+
+For a cone fit, use the nine prepared spectra from the same three-detector
+example. The factory reads each dataset's Stokes component and the fitter
+ties the common parameters and detector scales.
+
+```julia
+tables = load_stcone_tables("/path/to/modelData"; ionization=:partial, beta=2)
+cone(data) = STCone(tables, data;
+    opening=FitParam(60.0; lower_limit=5.0, upper_limit=89.0),
+    polarization_fraction=FitParam(0.1; upper_limit=1.0),
+    include_primary=true,
+)
+problem = build_ixpe_problem(spectra, cone)
+result = fit(problem, LevenbergMarquadt(); stat=ChiSquared())
+```
+
+`opening` is the half-opening angle in degrees for cone and bowl models. For
+`STTorus`, it is the XSPEC `trTheta` coordinate in `[0, 1]`. `rho` corresponds
+to XSPEC `rhorhoin` and is fixed at `-1` for a circular torus. `xi0` must
+belong to the loaded table regime. Use `xi0 ≥ 5`
+for partial ionization, `0 < xi0 < 5` for neutral, and `xi0 < 0` for fully ionized.
+For the last two regimes it is fixed by default because it scales the same flux
+as `K`. `include_primary` adds the direct continuum when the line of sight is
+unobscured. [XSPEC cone](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node270.html) ·
+[XSPEC bowl](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node269.html) ·
+[XSPEC torus](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node272.html)
 
 ## User-defined polarization model
 

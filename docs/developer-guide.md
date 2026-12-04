@@ -13,7 +13,9 @@ parameters, and returns the fit results.
 | [src/XRayPolarimetry.jl](../src/XRayPolarimetry.jl) | Public exports and package includes |
 | [src/data.jl](../src/data.jl) | `load_ixpe`, FITS metadata, response validation, channel alignment, rate preparation, and statistic dispatch |
 | [src/models.jl](../src/models.jl) | Native multiplicative models and their `invoke!` methods |
-| [src/stdisc.jl](../src/stdisc.jl) | STOKES FITS table loading, interpolation, and additive disc reflection |
+| [src/stokes-tables.jl](../src/stokes-tables.jl) | Shared STOKES FITS loading, interpolation, and rebinning |
+| [src/stdisc.jl](../src/stdisc.jl) | Additive disc reflection |
+| [src/stokes-geometries.jl](../src/stokes-geometries.jl) | Additive cone, bowl, and torus reflection, torus visibility, and the direct primary |
 | [src/fit-problem.jl](../src/fit-problem.jl) | Native IXPE model assignments and parameter bindings |
 | [src/plotting.jl](../src/plotting.jl) | IXPE detector selection and native data, error, and prediction extraction |
 | [ext/XRayPolarimetryMakieExt.jl](../ext/XRayPolarimetryMakieExt.jl) | Optional rendering of Stokes spectra and residuals |
@@ -165,7 +167,10 @@ outside the physical fraction range. Review the modeled fraction across
 the analysis and response grids when interpreting fits with strong energy
 dependence. [HEASARC polarization model source](https://github.com/heasarc/xspec_localmodels/tree/e607495ab08bc8b7b60d41d78e4be1648a028bf8/now_in_release/polmodels)
 
-### Review the additive disc reflection model
+### Review the additive reflection models
+
+`STDisc`, `STCone`, `STBowl`, and `STTorus` are experimental. Their APIs and
+numerical behavior are subject to change as they are validated against XSPEC.
 
 `load_stdisc_tables` reads the three `stdisc` basis tables once. It matches the
 Stokes rows using `XFXP0001` through `XFXP0003`, places each triplet at the
@@ -184,13 +189,30 @@ of the redshifted energy intervals and applies the additive table's time
 dilation factor. SpectralFitting applies the additive normalization `K` and
 folds the integrated model through the dataset's response.
 
+The cone, bowl, and torus evaluate through the same FITS and interpolation
+path. The loader selects the table family from geometry, ionization regime,
+illumination, and fixed `beta`. For partially ionized material, `xi0` is an
+interpolation coordinate. In neutral and fully ionized tables the evaluator
+uses the fixed table reference ionization and applies the regime's flux
+conversion to the model output. Slab illumination uses a single precomputed
+polarized reflection table. [Author's cone, bowl, and torus sources](https://github.com/jpodgorny?tab=repositories&q=stokes)
+
+The direct primary uses a bin-integrated power law truncated at the source
+limits used to normalize its illuminating energy flux. When enabled, it
+contributes only if the observer's inclination is below the physical
+half-opening angle. The torus uses its visibility table to invert the
+inclination curve at the current `rho`. The resulting limiting angle maps
+`opening` from the table coordinate to an angle in degrees. The circular
+case uses the corresponding one-dimensional inclination curve.
+[IXPE fitting and table installation](../README.md#fit-cone-bowl-or-torus-reflection)
+
 The `build_ixpe_problem(spectra, stokes_model)` overload builds one additive
 model per IXPE spectrum. It shares free source parameters across Stokes
 components and detectors with native `bind!`. The synthetic FITS regression
 exercises the table row ordering, the basis mix and sky rotation, partial-bin
-integration, redshift, and the signed folded objectives. Comparing unfolded
-bin fluxes against an XSPEC run with the same published tables is the next
-validation step. [Three-detector workflow and table installation](../README.md#fit-polarized-disc-reflection-with-stdisc)
+integration, redshift, the signed folded objectives, and both torus visibility
+branches. Comparing unfolded bin fluxes against an XSPEC run with the same
+published tables is the next validation step.
 
 ### Review a user-defined model
 
