@@ -90,15 +90,16 @@ function SF.invoke!(flux, energy, model::LinearPolarization{<:Number})
 end
 
 """
-    PowerLawPolarization(stokes; fraction, fraction_index, angle, angle_index)
+    PowerLawPolarization(stokes; E0=1.0, fraction, fraction_index, angle, angle_index)
 
-XSPEC `polpow` as a SpectralFitting multiplicative model. Fraction and angle are
-specified at 1 keV. Each scales as energy in keV raised to the negative of its
-index. Use a positive model energy grid.
+XSPEC `polpow` as a SpectralFitting multiplicative model. Fraction and angle
+are specified at the fixed pivot `E0` in keV. Each scales as `(E/E0)^(-index)`.
+Use a positive model energy grid. The default pivot matches XSPEC.
 Supply `:Q`, `:U`, or an IXPE dataset with the corresponding Stokes tag.
 """
 struct PowerLawPolarization{T} <: SF.AbstractSpectralModel{T, SF.Multiplicative}
     stokes::Symbol
+    E0::Float64
     fraction::T
     fraction_index::T
     angle::T
@@ -107,28 +108,37 @@ end
 
 function PowerLawPolarization(
     stokes::Symbol;
+    E0::Real=1.0,
     fraction=SF.FitParam(0.1; upper_limit=1.0),
     fraction_index=SF.FitParam(0.0; lower_limit=-Inf),
     angle=SF.FitParam(45.0; lower_limit=-Inf),
     angle_index=SF.FitParam(0.0; lower_limit=-Inf),
 )
     validate_polarization(stokes, fraction, angle)
-    return PowerLawPolarization(stokes, fraction, fraction_index, angle, angle_index)
+    pivot = Float64(E0)
+    isfinite(pivot) && pivot > 0 || throw(ArgumentError("E0 must be a finite, positive energy in keV."))
+    return PowerLawPolarization(stokes, pivot, fraction, fraction_index, angle, angle_index)
 end
+
+PowerLawPolarization(stokes::Symbol, fraction::T, fraction_index::T, angle::T, angle_index::T) where {T} =
+    PowerLawPolarization(stokes, 1.0, fraction, fraction_index, angle, angle_index)
+
+PowerLawPolarization{T}(stokes, fraction, fraction_index, angle, angle_index) where {T} =
+    PowerLawPolarization{T}(stokes, 1.0, fraction, fraction_index, angle, angle_index)
 
 PowerLawPolarization(data::IXPEData; kwargs...) =
     PowerLawPolarization(data.user_data.stokes; kwargs...)
 
 Base.copy(model::PowerLawPolarization) = PowerLawPolarization(
-    model.stokes, copy(model.fraction), copy(model.fraction_index),
+    model.stokes, model.E0, copy(model.fraction), copy(model.fraction_index),
     copy(model.angle), copy(model.angle_index),
 )
 
 function SF.invoke!(flux, energy, model::PowerLawPolarization{<:Number})
     for i in eachindex(flux)
-        lower_edge = energy[i]
-        fraction = model.fraction * lower_edge^(-model.fraction_index)
-        angle = model.angle * lower_edge^(-model.angle_index)
+        ratio = energy[i] / model.E0
+        fraction = model.fraction * ratio^(-model.fraction_index)
+        angle = model.angle * ratio^(-model.angle_index)
         flux[i] = polarization_factor(model.stokes, fraction, angle)
     end
     return flux

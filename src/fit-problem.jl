@@ -15,32 +15,20 @@ function build_ixpe_problem(
     spectra, intensity::SF.AbstractSpectralModel{SF.FitParam{T}, SF.Additive},
     polarization, polarization_parameters,
 ) where {T}
-    datasets = collect(spectra)
-    isempty(datasets) && throw(ArgumentError("Provide at least one IXPE Stokes triplet."))
-    all(data -> data isa IXPEData, datasets) ||
-        throw(ArgumentError("Use spectra created by load_ixpe."))
-
-    tags = [(data.user_data.detector, data.user_data.stokes) for data in datasets]
-    detectors = unique(first.(tags))
-    indices = Dict(tag => i for (i, tag) in enumerate(tags))
-    if length(indices) != length(tags) ||
-            !all(haskey(indices, (du, stokes)) for du in detectors for stokes in STOKES)
-        throw(ArgumentError("Provide one I, Q, and U spectrum per detector."))
-    end
-
-    anchor = minimum(detectors)
+    datasets, tags, indices = _ixpe_triplets(spectra)
+    anchor = minimum(first.(tags))
     models = map(datasets) do data
-        scale = SF.Constant(value=SF.FitParam(one(T); frozen=data.user_data.detector == anchor))
-        data.user_data.stokes === :I && return scale * intensity
+        fixed = data.user_data.detector == anchor
+        data.user_data.stokes === :I && return _ixpe_scaled_model(intensity, fixed)
         pol = polarization(data)
         if !(pol isa SF.AbstractSpectralModel{SF.FitParam{T}, SF.Multiplicative}) ||
                 pol isa SF.CompositeModel
             throw(ArgumentError("polarization(data) must return one fittable multiplicative component."))
         end
-        return scale * (pol * intensity)
+        return _ixpe_scaled_model(pol * intensity, fixed)
     end
     problem = SF.FittingProblem(map(=>, models, datasets)...)
-    _bind_ixpe_intensity!(problem, models, intensity)
+    _bind_ixpe_source!(problem, models, intensity)
 
     reference = indices[(anchor, :Q)]
     polarized = findall(tag -> last(tag) !== :I, tags)
@@ -54,16 +42,70 @@ function build_ixpe_problem(
         end
     end
 
-    for du in detectors
-        du == anchor && continue
-        i, q, u = (indices[(du, stokes)] for stokes in STOKES)
-        SF.bind!(problem, (i, :m1, :value) => (q, :m1, :value) => (u, :m1, :value))
-    end
+    _bind_ixpe_scales!(problem, indices, anchor)
     return problem
 end
 
-function _bind_ixpe_intensity!(problem, models, intensity)
-    ncomponents = intensity isa SF.CompositeModel ? length(propertynames(intensity)) : 1
+"""
+    build_ixpe_problem(spectra, stokes_model)
+
+Build a native joint fit using a callable `stokes_model(data)` that returns
+the same fittable additive model family, evaluated for that dataset's Stokes
+component. Free source parameters are tied across the spectra. The detector
+normalizations follow the same rules as the multiplicative-polarization builder.
+"""
+function build_ixpe_problem(spectra, stokes_model)
+    datasets, tags, indices = _ixpe_triplets(spectra)
+    anchor = minimum(first.(tags))
+    sources = map(stokes_model, datasets)
+    source = first(sources)
+    source isa SF.AbstractSpectralModel{<:SF.FitParam, SF.Additive} ||
+        throw(ArgumentError("stokes_model(data) must return a fittable additive model."))
+    free = SF.isfree.(SF.parameter_vector(source))
+    all(model -> typeof(model) === typeof(source) && SF.isfree.(SF.parameter_vector(model)) == free,
+        sources) || throw(ArgumentError("Use matching Stokes model families and frozen parameters."))
+
+    models = map(sources, datasets) do model, data
+        _ixpe_scaled_model(model, data.user_data.detector == anchor)
+    end
+    problem = SF.FittingProblem(map(=>, models, datasets)...)
+    _bind_ixpe_source!(problem, models, source)
+    _bind_ixpe_scales!(problem, indices, anchor)
+    return problem
+end
+
+function _ixpe_triplets(spectra)
+    datasets = collect(spectra)
+    isempty(datasets) && throw(ArgumentError("Provide at least one IXPE Stokes triplet."))
+    all(data -> data isa IXPEData, datasets) ||
+        throw(ArgumentError("Use spectra created by load_ixpe."))
+
+    tags = [(data.user_data.detector, data.user_data.stokes) for data in datasets]
+    detectors = unique(first.(tags))
+    indices = Dict(tag => i for (i, tag) in enumerate(tags))
+    if length(indices) != length(tags) ||
+            !all(haskey(indices, (du, stokes)) for du in detectors for stokes in STOKES)
+        throw(ArgumentError("Provide one I, Q, and U spectrum per detector."))
+    end
+    return datasets, tags, indices
+end
+
+function _ixpe_scaled_model(model::SF.AbstractSpectralModel{SF.FitParam{T}, SF.Additive}, fixed) where {T}
+    scale = SF.Constant(value=SF.FitParam(one(T); frozen=fixed))
+    return scale * model
+end
+
+function _bind_ixpe_scales!(problem, indices, anchor)
+    for ((du, stokes), i) in indices
+        stokes === :I || continue
+        du == anchor && continue
+        q, u = indices[(du, :Q)], indices[(du, :U)]
+        SF.bind!(problem, (i, :m1, :value) => (q, :m1, :value) => (u, :m1, :value))
+    end
+end
+
+function _bind_ixpe_source!(problem, models, source)
+    ncomponents = source isa SF.CompositeModel ? length(propertynames(source)) : 1
     # SpectralFitting enumerates the source components after the prepended
     # detector scale and, in Q and U, the polarization component.
     labels = map(models) do model
