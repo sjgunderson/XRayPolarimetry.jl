@@ -224,6 +224,21 @@ detector, and anchors the lowest-numbered detector present. It uses native
 assignments.
 [SpectralFitting parameter bindings](https://juliaastro.org/SpectralFitting/stable/parameters/)
 
+Use `ixpe_model(problem, 2, :Q)` to get the native DU2 Q model by its
+dataset metadata. The accessor uses SpectralFitting's parameter binding map
+to reconstruct that model with the live `FitParam` objects. Bound parameters
+refer to their common source, so edits through any tied model affect the
+next evaluation or fit. For example, setting `ixpe_model(problem, 2, :Q).m2.fraction.value`
+also changes the effective fraction in the other Q and U spectra if it was
+included in the shared polarization parameters.
+
+`ixpe_model(result, 2, :Q)` copies the model and fills it with the fitted
+values. `update_ixpe_models!(result)` applies those values in place to the
+original problem across all datasets in the joint fit, including the sources
+and targets of bindings. Both operations use the result's full free-parameter
+vector and a copy of its parameter cache to recover fixed and tied values.
+The original fit result can still be evaluated at its fitted vector.
+
 The examples use the native `ChiSquared()` statistic with the prepared
 standard errors. For a set of spectra, the objective sums the contributions
 over datasets and selected channels. The supplied `STAT_ERR` values
@@ -259,17 +274,21 @@ comparison can be reproduced.
 ## Plotting
 
 [The README plotting workflow](../README.md#plot-the-stokes-spectra) uses
-`plot_stokes` with either the loaded spectra or a native fit result. The
-plot data extraction in `src/plotting.jl` uses the IXPE tag and detector
-metadata. For a fit result, it reads the observed objectives and their
-variances from the fitting configuration and evaluates the fitted vector
-once through SpectralFitting. Predictions are copied so later evaluations
-can reuse the fitter's buffers. Each output carries its original active
-channel edges, detector ID, and Stokes tag.
+`plot_stokes` with loaded spectra, a native fitting problem, or a fit
+result. The plot data extraction in `src/plotting.jl` uses the IXPE tag and
+detector metadata. For a problem, it builds a native `FittingConfig` with
+`ChiSquared()` and reads the current free parameters. For a result, it uses
+the configuration and fitted vector stored by the fit. Both paths read
+the observed objectives and variances from the configuration, and compute
+folded predictions for the selected datasets with SpectralFitting. Predictions
+are copied so later evaluations can reuse the fitter's buffers.
 
-The Makie extension arranges the detector-energy curves in Stokes order and
+The Makie extension arranges the detector curves in Stokes order and
 links their x axes. It draws signed values on linear axes and uses one
 horizontal model segment per active channel, which preserves masked gaps.
+The wavelength view converts both bin edges using $\lambda=hc/E$, reverses
+their order within each bin, and computes the midpoint in Å. The data,
+errors, and predictions keep their original units in either view.
 The optional residual column uses the same observed values, model
 predictions, and marginal errors as the fit. Construct a new fit result
 after changing the masks or units of the fitted datasets.
@@ -293,6 +312,7 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 | XSPEC energy-dependent polarization | Reference Q and U factors on a nonuniform grid, including linear extrapolation and composition with an intensity model |
 | Native channels and modulation response | Zero-based channel matching with reversed PHA rows, signed rate and squared-error conversion, MRF scaling, and rejection of incompatible inputs |
 | SpectralFitting joint fit | Recovery of injected constant polarization from three synthetic spectra through the native fitting and binding interfaces |
+| IXPE problem helper | Detector/Stokes lookup in a shuffled joint problem, editing tied parameters, and consistent folded predictions after applying fitted values |
 
 The response and joint-fit tests construct spectral objects in memory.
 For a file-format or end-to-end XSPEC comparison, use independently

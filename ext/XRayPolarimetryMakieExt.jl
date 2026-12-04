@@ -5,11 +5,12 @@ import XRayPolarimetry as XP
 
 const DETECTOR_COLORS = (:royalblue, :darkorange, :seagreen)
 
-function XP._render_stokes(series::AbstractVector; errorbars, residuals)
+function XP._render_stokes(series::AbstractVector; errorbars, residuals, xaxis)
     components = [stokes for stokes in XP.STOKES if any(c -> c.stokes === stokes, series)]
     columns = residuals ? 2 : 1
     figure = Makie.Figure(size=(residuals ? 1050 : 760, 220 * length(components) + 50))
     axes = Makie.Axis[]
+    coordinate_label = xaxis === :wavelength ? "Wavelength (Å)" : "Energy (keV)"
 
     for (row, stokes) in enumerate(components)
         curves = filter(c -> c.stokes === stokes, series)
@@ -17,7 +18,7 @@ function XP._render_stokes(series::AbstractVector; errorbars, residuals)
         all(c -> c.units == units, curves) ||
             throw(ArgumentError("Use common data units for the Stokes $stokes panel."))
         last_row = row == length(components)
-        xlabel = last_row ? "Energy (keV)" : ""
+        xlabel = last_row ? coordinate_label : ""
         axis = Makie.Axis(figure[row, 1]; xlabel, ylabel="$stokes ($units)")
         push!(axes, axis)
         stokes !== :I && Makie.hlines!(axis, [0.0]; color=:gray, linestyle=:dash)
@@ -32,9 +33,9 @@ function XP._render_stokes(series::AbstractVector; errorbars, residuals)
         for curve in curves
             color = DETECTOR_COLORS[curve.detector]
             if errorbars
-                Makie.errorbars!(axis, curve.energy, curve.observed, curve.error; color)
+                Makie.errorbars!(axis, curve.x, curve.observed, curve.error; color=(color, 0.55))
             end
-            Makie.scatter!(axis, curve.energy, curve.observed; color, markersize=5)
+            Makie.scatter!(axis, curve.x, curve.observed; color, markersize=5)
             if !isnothing(curve.model)
                 edges = collect(Iterators.flatten(zip(curve.low, curve.high)))
                 levels = repeat(curve.model; inner=2)
@@ -42,7 +43,7 @@ function XP._render_stokes(series::AbstractVector; errorbars, residuals)
             end
             if residuals
                 values = (curve.observed .- curve.model) ./ curve.error
-                Makie.scatter!(residual_axis, curve.energy, values; color, markersize=5)
+                Makie.scatter!(residual_axis, curve.x, values; color, markersize=5)
             end
         end
 

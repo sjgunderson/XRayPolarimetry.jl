@@ -84,16 +84,42 @@ DU3 each get a free scale.
 intensity = PowerLaw(K=FitParam(0.1), a=FitParam(2.0))
 constant_pol(data) = ConstantPolarization(data; angle=FitParam(20.0; lower_limit=-Inf))
 problem = build_ixpe_problem(spectra, intensity, constant_pol, (:fraction, :angle))
-result = fit(problem, LevenbergMarquadt(); stat=ChiSquared())
-display(result)
 ```
 
-The Q and U entries report `m2.fraction` and `m2.angle`. Compare the fitted fraction
-with the injected value and compare the position angles modulo 180 degrees.
-For channel-by-channel checks, `calculate_objective!(result, result.u)` gives the
-folded rates and `get_objective(result[5])` gives the observed DU2 Q rates. To evaluate
-at the injected values before fitting, construct the models at those values and
-use SpectralFitting's configuration and prediction functions.
+### Inspect, edit, and fit the models
+
+Use `ixpe_model` with a detector number and `:I`, `:Q`, or `:U`, regardless of
+the order of `spectra`. In the power-law intensity example, `m1` is the
+detector normalization, `m2` is the Q or U polarization component, and `a1`
+is the intensity power law. Edits to a tied parameter through any detector
+or Stokes component are shared throughout the problem.
+
+```julia
+q2 = ixpe_model(problem, 2, :Q)
+display(q2)
+q2.m2.fraction.value = 0.18
+q2.m2.angle.value = 25.0  # degrees
+q2.a1.a.value = 2.1
+
+result = fit(problem, LevenbergMarquadt(); stat=ChiSquared())
+display(result)
+display(ixpe_model(result, 2, :Q))  # independent model with fitted values
+```
+
+Apply the fit to the original problem to use the best fit as the starting
+point for subsequent edits or a refit. The `q2` object above sees the updated
+values because it shares the problem's parameters.
+
+```julia
+update_ixpe_models!(result)
+display(q2)
+```
+
+Compare the fitted fraction with the injected value and the position angles
+modulo 180 degrees. For channel-by-channel checks, `calculate_objective!(result,
+result.u)` gives folded rates and `get_objective(result[5])` gives the observed
+DU2 Q rates. To get predictions at the problem's current values, use the native
+SpectralFitting configuration.
 
 ```julia
 config = FittingConfig(problem; stat=ChiSquared())
@@ -113,36 +139,41 @@ interface.
 ## Plot the Stokes spectra
 
 Install CairoMakie 0.15 in your Julia environment to activate the built-in
-plotting extension. Use the `spectra` and `result` from the fit above.
+plotting extension. Use the `spectra`, `problem`, and `result` from above.
 
 ```julia
 using XRayPolarimetry, CairoMakie
 
 data_figure = plot_stokes(spectra)
+current_figure = plot_stokes(problem)  # current values, before or after fitting
 fit_figure = plot_stokes(result; residuals=true)
-du2_figure = plot_stokes(result; detectors=(2,))
+du2_qu = plot_stokes(result; detectors=2, stokes=(:Q, :U), residuals=true)
+q_all_detectors = plot_stokes(result; stokes=:Q, xaxis=:wavelength)
 
 display(fit_figure)
 save("ixpe-stokes-fit.pdf", fit_figure)
 ```
 
-The figure stacks I, Q, and U in that order with a shared energy axis.
-The DU colors stay fixed across panels and detector selections. Data
-points use the active detector-channel centers and their supplied errors.
-Use `errorbars=false` to hide the error bars. Q and U use linear axes with
-zero reference lines.
+By default, the figure stacks I, Q, and U with all available detectors on a
+shared energy axis. The DU colors stay fixed across figures and panels. Data
+points use the active detector-channel centers and their supplied errors. Use
+`errorbars=false` to hide the error bars. Q and U use linear axes with zero
+reference lines. `xaxis=:wavelength` converts the horizontal channel coordinates
+to Å and keeps the ordinate units of the data.
 
-For a fit, horizontal bin segments show each detector's folded prediction
-in its stored units. The segments stop at the original bin edges. Set
-`residuals=true` to add a second column with `(data - model) / σ` for each
-Stokes component.
+For a problem or fit result, horizontal bin segments show each detector's
+folded prediction. The segments stop at the active bin edges and preserve
+gaps between channels. Set `residuals=true` to add a second column with
+`(data - model) / σ`. After editing a parameter via `ixpe_model(problem, ...)`,
+call `plot_stokes(problem)` again to draw the edited model. Use
+`plot_stokes(result)` to revisit the fitted prediction.
 
 ### Additional plots with SpectralGrouping
 
 If [SpectralGrouping.jl](https://github.com/sjgunderson/SpectralGrouping.jl)
 is installed, pass the same IXPE `SpectralData` and native fit result to
-its plotting tools. This gives you wavelength or frequency axes,
-configurable layouts, and additional residual views. In the nine-spectrum
+its plotting tools. This gives you frequency axes, configurable layouts,
+and additional residual views. In the nine-spectrum
 workflow, indices `2`, `5`, and `8` are Q from DU1, DU2, and DU3.
 
 ```julia

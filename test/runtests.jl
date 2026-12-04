@@ -108,9 +108,15 @@ end
     data.data_mask[2] = false
     curve = only(XP._stokes_plot_series(data, (1,)))
     @test (curve.detector, curve.stokes) == (1, :Q)
-    @test curve.energy == [3.5] && curve.low == [3.0] && curve.high == [4.0]
+    @test curve.x == [3.5] && curve.low == [3.0] && curve.high == [4.0]
     @test curve.observed == [-2.0] && curve.error == [0.5] && isnothing(curve.model)
+    wavelength = only(XP._stokes_plot_series(data, 1; stokes=:Q, xaxis=:wavelength))
+    @test only(wavelength.low) ≈ 12.39841984332 / 4
+    @test only(wavelength.high) ≈ 12.39841984332 / 3
+    @test wavelength.x ≈ (wavelength.low .+ wavelength.high) ./ 2
+    @test wavelength.observed == curve.observed
     @test_throws ArgumentError XP._stokes_plot_series((data,), (2,))
+    @test_throws ArgumentError XP._stokes_plot_series(data, 1; stokes=:U)
     @test_throws ArgumentError plot_stokes(data; residuals=true)
     data.data_mask[2] = true
     SF.set_units!(data, SF.SpectralUnits._counts())
@@ -166,6 +172,37 @@ end
         @test SF.get_value(joint.model.m[2].m1.value) == 1.0
         @test SF.isfrozen(joint.model.m[3].m2.angle_index)
         @test_throws ArgumentError XP.build_ixpe_problem((i, q), source, power_pol, shared)
+
+        du2_u = ixpe_model(joint, 2, :U)
+        du1_q = ixpe_model(joint, 1, :Q)
+        @test du2_u.m2.stokes === :U
+        @test du2_u.m2.fraction === du1_q.m2.fraction
+        @test du2_u.a1.a === ixpe_model(joint, 2, :I).a1.a
+        @test du2_u.m1.value === ixpe_model(joint, 2, :I).m1.value
+        @test_throws ArgumentError ixpe_model(joint, 3, :U)
+
+        curve = only(XP._stokes_plot_series(joint, 2; stokes=:U))
+        du2_u.m2.fraction.value = 0.2
+        edited = only(XP._stokes_plot_series(joint, 2; stokes=:U))
+        @test edited.model ≈ 2 .* curve.model
+
+        config = FittingConfig(joint)
+        values = SF.get_value.(config.u0)
+        angle_index = findfirst(p -> p === du1_q.m2.angle, config.u0)
+        values[angle_index] = 30.0
+        trial = SF.FitResult(config, values, nothing, zeros(length(ordered)), nothing)
+        fitted = ixpe_model(trial, 2, :U)
+        @test fitted.m2.angle.value == 30.0
+        @test du2_u.m2.angle.value == 45.0
+        fitted.m2.angle.value = 20.0
+        @test ixpe_model(trial, 2, :U).m2.angle.value == 30.0
+
+        @test update_ixpe_models!(trial) === joint
+        @test du2_u.m2.angle.value == du1_q.m2.angle.value == 30.0
+        @test joint.model[1].m2.angle.value == 30.0
+        current_curve = only(XP._stokes_plot_series(joint, 2; stokes=:U))
+        fitted_curve = only(XP._stokes_plot_series(trial, 2; stokes=:U))
+        @test current_curve.model ≈ fitted_curve.model
 
         # Multiplicative source components have different labels in I and Q/U.
         composite = Constant(value=FitParam(1.0)) * source
