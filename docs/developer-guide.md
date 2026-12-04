@@ -13,6 +13,7 @@ parameters, and returns the fit results.
 | [src/XRayPolarimetry.jl](../src/XRayPolarimetry.jl) | Public exports and package includes |
 | [src/data.jl](../src/data.jl) | `load_ixpe`, FITS metadata, response validation, channel alignment, rate preparation, and statistic dispatch |
 | [src/models.jl](../src/models.jl) | Native multiplicative models and their `invoke!` methods |
+| [src/stdisc.jl](../src/stdisc.jl) | STOKES FITS table loading, interpolation, and additive disc reflection |
 | [src/fit-problem.jl](../src/fit-problem.jl) | Native IXPE model assignments and parameter bindings |
 | [src/plotting.jl](../src/plotting.jl) | IXPE detector selection and native data, error, and prediction extraction |
 | [ext/XRayPolarimetryMakieExt.jl](../ext/XRayPolarimetryMakieExt.jl) | Optional rendering of Stokes spectra and residuals |
@@ -151,7 +152,7 @@ use the underlying intensity model directly.
 | --- | --- | --- |
 | `ConstantPolarization` | `fraction`, `angle` | Fill the output with a single Stokes factor |
 | `LinearPolarization` | `fraction`, `fraction_slope`, `angle`, `angle_slope` | Evaluate fraction and angle as linear functions pivoted at 1 keV |
-| `PowerLawPolarization` | `fraction`, `fraction_index`, `angle`, `angle_index` | Evaluate both laws as powers of positive energy in keV with a negative index in the exponent |
+| `PowerLawPolarization` | `fraction`, `fraction_index`, `angle`, `angle_index` | Evaluate both laws at `E/E0` with a negative index and a fixed pivot `E0` in keV |
 
 The energy-dependent types read `energy[i]`, the lower edge of model bin
 `i`, following the published XSPEC implementations. They return one
@@ -163,6 +164,33 @@ preserve the value of the energy-dependent law, including extrapolations
 outside the physical fraction range. Review the modeled fraction across
 the analysis and response grids when interpreting fits with strong energy
 dependence. [HEASARC polarization model source](https://github.com/heasarc/xspec_localmodels/tree/e607495ab08bc8b7b60d41d78e4be1648a028bf8/now_in_release/polmodels)
+
+### Review the additive disc reflection model
+
+`load_stdisc_tables` reads the three `stdisc` basis tables once. It matches the
+Stokes rows using `XFXP0001` through `XFXP0003`, places each triplet at the
+`PARAMVAL` coordinates, and checks that the three files share energy and
+parameter grids. The `METHOD` column selects linear or logarithmic coordinates
+for interpolation. The loaded tables are shared when model instances are
+copied or rebuilt with new parameters. [OGIP table format](https://heasarc.gsfc.nasa.gov/docs/heasarc/ofwg/docs/general/ogip_92_009/node3.html)
+
+For each selected component, the evaluator interpolates the spectra for the
+unpolarized, vertically polarized, and 45-degree inputs. If their spectra
+are $S_0,S_v,S_{45}$, it combines them as
+$S_0+q_{\rm inc}(S_v-S_0)+u_{\rm inc}(S_{45}-S_0)$. Here the incident
+fractions are $q_{\rm inc}=p\cos(2\chi)$ and $u_{\rm inc}=p\sin(2\chi)$.
+The sky position angle rotates the resulting Q and U. Rebinning uses overlap
+of the redshifted energy intervals and applies the additive table's time
+dilation factor. SpectralFitting applies the additive normalization `K` and
+folds the integrated model through the dataset's response.
+
+The `build_ixpe_problem(spectra, stokes_model)` overload builds one additive
+model per IXPE spectrum. It shares free source parameters across Stokes
+components and detectors with native `bind!`. The synthetic FITS regression
+exercises the table row ordering, the basis mix and sky rotation, partial-bin
+integration, redshift, and the signed folded objectives. Comparing unfolded
+bin fluxes against an XSPEC run with the same published tables is the next
+validation step. [Three-detector workflow and table installation](../README.md#fit-polarized-disc-reflection-with-stdisc)
 
 ### Review a user-defined model
 

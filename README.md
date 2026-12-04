@@ -1,7 +1,8 @@
 # XRayPolarimetry.jl
 
-Load IXPE Stokes spectra as SpectralFitting `SpectralData` and compose the
-polarization models with any compatible SpectralFitting intensity model.
+Load IXPE Stokes spectra as SpectralFitting `SpectralData`. Compose the
+multiplicative polarization models with a compatible intensity model, or fit
+additive Stokes spectra from distant disc reflection.
 Use SpectralFitting to assign models, bind parameters, fit, and inspect results.
 
 See the [implementation and review guide](docs/developer-guide.md) for the data
@@ -205,10 +206,12 @@ Q and U fit residuals. [SpectralGrouping plotting guide](https://github.com/sjgu
 | XSPEC model | Julia model | Polarization fraction and angle |
 | --- | --- | --- |
 | `pollin` | `LinearPolarization` | `fraction + (E - 1) * fraction_slope`, `angle + (E - 1) * angle_slope` |
-| `polpow` | `PowerLawPolarization` | `fraction * E^(-fraction_index)`, `angle * E^(-angle_index)` |
+| `polpow` | `PowerLawPolarization` | `fraction * (E/E0)^(-fraction_index)`, `angle * (E/E0)^(-angle_index)` |
 
-`E` is in keV, so `fraction` and `angle` are the values at 1 keV. Angles are in
-degrees and `angle_slope` is in degrees per keV. The models evaluate at the
+`E` and the fixed power-law pivot `E0` are in keV. The fraction and angle are
+defined at `E0` for `PowerLawPolarization` and at 1 keV for `LinearPolarization`.
+The power-law pivot defaults to 1 keV to match XSPEC. Angles are in degrees
+and `angle_slope` is in degrees per keV. The models evaluate at the
 lower edge of each true-energy bin, following the XSPEC reference code.
 The energy-dependent fraction is evaluated as written, including values outside
 `[0, 1]`. Use a positive model-energy grid for the power law.
@@ -219,6 +222,7 @@ polarization law and shares its four parameters across all six Q and U spectra.
 
 ```julia
 params = (
+    E0=4.0,
     fraction=FitParam(0.2; upper_limit=1.0),
     fraction_index=FitParam(0.4; lower_limit=-Inf),
     angle=FitParam(30.0; lower_limit=-Inf),
@@ -238,6 +242,47 @@ place of an IXPE dataset.
 For power-law polarization with one fitted angle at all energies, set
 `angle_index=FitParam(0.0; frozen=true)` and pass
 `(:fraction, :fraction_index, :angle)` to `build_ixpe_problem`.
+Using a pivot within the fitted band makes the fraction easier to interpret.
+To move an existing fit from `E0` to `new_E0`, multiply `fraction` by
+`(new_E0/E0)^(-fraction_index)` and apply the corresponding conversion to `angle`.
+
+## Fit polarized disc reflection with `stdisc`
+
+`STDisc` is an additive model for distant, nearly neutral disc reflection. It
+uses three external FITS tables. Install them with HEASARC's `ftgetmodeldata`
+or use the author's archive and extract it into a directory of your choice.
+[HEASARC spectral model file installation instructions](https://heasarc.gsfc.nasa.gov/docs/software/xspec/modeldata.html) ·
+[Author's `stdisc` table archive](https://doi.org/10.6084/m9.figshare.23576508)
+
+The directory must contain the three polarization basis tables.
+
+- `stokes-neutral-iso-UNPOL-disc.fits`
+- `stokes-neutral-iso-VRPOL-disc.fits`
+- `stokes-neutral-iso-45DEG-disc.fits`
+
+Pass the directory explicitly. `load_stdisc_tables()` also checks the
+`MDATADIR` environment variable and the standard model-data directory of an
+initialized HEASoft installation. Load the tables once and use the same object
+for all nine spectra from the [three-detector example](#fit-simulated-data-with-all-three-ixpe-detectors).
+
+```julia
+tables = load_stdisc_tables("/path/to/modelData")
+disc(data) = STDisc(tables, data;
+    K=FitParam(1.0),
+    polarization_fraction=FitParam(0.1; upper_limit=1.0),
+)
+problem = build_ixpe_problem(spectra, disc)
+result = fit(problem, LevenbergMarquadt(); stat=ChiSquared())
+display(result)
+```
+
+The model selects I, Q, or U from each spectrum's metadata. The fit shares the
+disc parameters across all detectors and keeps one cross-normalization per
+detector triplet, with DU1 fixed at unity. The polarization fraction and angle
+in `STDisc` refer to the illuminating source. Record the table versions or file
+checksums when comparing the fit across installations. The Julia implementation
+is experimental pending a numerical comparison using the published tables and
+XSPEC. [XSPEC `stdisc` reference](https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node271.html)
 
 ## User-defined polarization model
 

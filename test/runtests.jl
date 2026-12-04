@@ -74,6 +74,23 @@ end
         0.1749310030843559, 0.2265247584249853, 0.2780087087824786, 0.3314520509496882,
     ]
 
+    pivot = 2.0
+    repivoted = (;
+        E0=pivot,
+        fraction=FitParam(power.fraction.value * pivot^(-power.fraction_index.value)),
+        fraction_index=power.fraction_index,
+        angle=FitParam(power.angle.value * pivot^(-power.angle_index.value)),
+        angle_index=power.angle_index,
+    )
+    for stokes in (:Q, :U)
+        model = PowerLawPolarization(stokes; repivoted...)
+        @test copy(model).E0 == pivot
+        @test !(:E0 in SF.parameter_names(model))
+        @test invokemodel(energy, model) ≈ invokemodel(energy, PowerLawPolarization(stokes; power...))
+    end
+    @test_throws ArgumentError PowerLawPolarization(:Q; E0=0.0)
+    @test_throws ArgumentError PowerLawPolarization(:Q; E0=Inf)
+
     source = PowerLaw()
     expected_flux = invokemodel(energy, source)
     for model in (LinearPolarization(:Q; linear...), PowerLawPolarization(:U; power...))
@@ -208,6 +225,80 @@ end
         composite = Constant(value=FitParam(1.0)) * source
         joint = XP.build_ixpe_problem(ordered, composite, power_pol, shared)
         @test length(FittingConfig(joint).u0) == 7
+    end
+
+    @testset "STDisc FITS tables and joint model" begin
+        mktempdir() do directory
+            @test_throws ArgumentError load_stdisc_tables(directory)
+            table_sizes = [0.25, 1.0]
+            gammas = [1.5, 2.5]
+            inclinations = [0.5, 1.0]
+            points = reverse(vec(collect(Iterators.product(table_sizes, gammas, inclinations))))
+            tables_order = (3, 1, 2)
+            for (basis, filename) in enumerate(XP.STDISC_FILENAMES)
+                locations = Matrix{Float32}(undef, 3 * length(points), 3)
+                fluxes = Matrix{Float32}(undef, 3 * length(points), 2)
+                for (j, (size, gamma, mu)) in enumerate(points)
+                    continuum = 10 + log2(4 * size) + gamma + mu
+                    values = ((continuum, -2, 3), (continuum + 2, 0, 1), (continuum + 4, -3, 7))
+                    for (k, stokes) in enumerate(tables_order)
+                        row = 3 * (j - 1) + k
+                        locations[row, :] .= (size, gamma, mu)
+                        fluxes[row, :] .= (values[basis][stokes], 2 * values[basis][stokes])
+                    end
+                end
+                open(joinpath(directory, filename), "w") do io
+                    primary = FITSFiles.Card[
+                        FITSFiles.Card("NXFLTEXP", 3), FITSFiles.Card("REDSHIFT", true),
+                    ]
+                    for (k, stokes) in enumerate(tables_order)
+                        push!(primary, FITSFiles.Card("XFXP000$k", "Stokes:$(stokes-1)"))
+                    end
+                    write(io, FITSFiles.HDU(FITSFiles.Primary, missing, primary))
+                    write(io, FITSFiles.HDU(FITSFiles.Bintable,
+                        (METHOD=Int32[1, 0, 0], NUMBVALS=Int32[2, 2, 2],
+                         VALUE=Float32[0.25 1; 1.5 2.5; 0.5 1]),
+                        FITSFiles.Card[FITSFiles.Card("EXTNAME", "PARAMETERS"),
+                            FITSFiles.Card("NINTPARM", 3), FITSFiles.Card("NADDPARM", 0)]))
+                    write(io, FITSFiles.HDU(FITSFiles.Bintable,
+                        (ENERG_LO=Float32[2, 4], ENERG_HI=Float32[4, 8]),
+                        FITSFiles.Card[FITSFiles.Card("EXTNAME", "ENERGIES")]))
+                    write(io, FITSFiles.HDU(FITSFiles.Bintable,
+                        (PARAMVAL=locations, INTPSPEC=fluxes),
+                        FITSFiles.Card[FITSFiles.Card("EXTNAME", "SPECTRA")]))
+                end
+            end
+
+            tables = load_stdisc_tables(directory)
+            params = (K=FitParam(2.0), size=FitParam(0.5), photon_index=FitParam(2.0),
+                      cos_incl=FitParam(0.75), polarization_fraction=FitParam(0.5),
+                      polarization_angle=FitParam(45.0), position_angle=FitParam(45.0; frozen=true))
+            stokes_model(data) = STDisc(tables, data; params...)
+            for (dataset, scale) in zip(spectra, (31.5, -10.0, -5.0))
+                model = stokes_model(dataset)
+                @test copy(model).tables === tables
+                @test invokemodel([2.0, 3.0, 6.0, 8.0], model) ≈ scale .* [0.5, 1.5, 1.0]
+            end
+            redshifted = STDisc(tables, :I; params..., redshift=FitParam(1.0; frozen=true))
+            @test invokemodel([0.5, 1.0, 2.0, 4.0, 5.0], redshifted) ≈ [0.0, 15.75, 31.5, 0.0]
+
+            nine_spectra = [deepcopy(data) for detector in 1:3 for data in (u, i, q)]
+            for (j, data) in enumerate(nine_spectra)
+                data.user_data = (detector=cld(j, 3), stokes=data.user_data.stokes)
+            end
+            joint = build_ixpe_problem(nine_spectra, stokes_model)
+            du2_q = ixpe_model(joint, 2, :Q)
+            @test du2_q.a1.photon_index === ixpe_model(joint, 3, :U).a1.photon_index
+            @test du2_q.a1.stokes === :Q
+            @test du2_q.m1.value === ixpe_model(joint, 2, :I).m1.value
+            @test SF.isfrozen(ixpe_model(joint, 1, :I).m1.value)
+            config = FittingConfig(joint)
+            @test length(config.u0) == 8
+            folded = calculate_objective!(config, SF.get_value.(config.u0))
+            @test all(<(0), folded[1])
+            @test all(>(0), folded[2])
+            @test all(<(0), folded[3])
+        end
     end
 
     qmodel = ConstantPolarization(q; angle=FitParam(-25.0; lower_limit=-Inf)) * source
