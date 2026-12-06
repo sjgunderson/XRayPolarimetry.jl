@@ -204,7 +204,7 @@ half-opening angle. The torus uses its visibility table to invert the
 inclination curve at the current `rho`. The resulting limiting angle maps
 `opening` from the table coordinate to an angle in degrees. The circular
 case uses the corresponding one-dimensional inclination curve.
-[IXPE fitting and table installation](../README.md#fit-cone-bowl-or-torus-reflection)
+[Reflection fitting and table installation](reflection.md#get-the-model-tables)
 
 The `build_ixpe_problem(spectra, stokes_model)` overload builds one additive
 model per IXPE spectrum. It shares free source parameters across Stokes
@@ -216,7 +216,7 @@ published tables is the next validation step.
 
 ### Review a user-defined model
 
-The [README example](../README.md#user-defined-polarization-model) defines
+The [custom polarization example](polarization-models.md#user-defined-polarization-model) defines
 `GaussianPolarization` in the user's Julia session. It illustrates the
 same SpectralFitting model interface used by the built-in models.
 
@@ -249,7 +249,7 @@ they describe the same feature. [SpectralFitting model interface](https://github
 
 ## Joint fitting and result inspection
 
-The [three-detector README workflow](../README.md#fit-simulated-data-with-all-three-ixpe-detectors)
+The [three-detector workflow](ixpe-fitting.md#fit-simulated-data-with-all-three-ixpe-detectors)
 assigns nine model–dataset pairs in DU1, DU2, DU3 order, with I, Q, U
 within each triplet. I uses `Constant * PowerLaw` and Q and U use
 `Constant * (polarization * PowerLaw)`. Each dataset folds its own
@@ -305,11 +305,11 @@ evaluates the matched Stokes measurements together.
 
 To inspect the prediction after fitting, the native result exposes the
 observed objective, variance, and fit statistic. Use `import SpectralFitting as SF`
-and the `result` from the three-detector README in this example.
+and the `result` from the three-detector example in this example.
 
 ```julia
 predicted = copy.(SF.calculate_objective!(result, result.u))
-i = 5  # DU2 Q in the three-detector README
+i = 5  # DU2 Q in the three-detector example
 observed = SF.get_objective(result[i])
 variance = SF.get_objective_variance(result[i])
 chi2_q = sum(abs2.(observed .- predicted[i]) ./ variance)
@@ -323,7 +323,7 @@ comparison can be reproduced.
 
 ## Plotting
 
-[The README plotting workflow](../README.md#plot-the-stokes-spectra) uses
+[The plotting guide](plotting.md#plot-the-stokes-spectra) uses
 `plot_stokes` with loaded spectra, a native fitting problem, or a fit
 result. The plot data extraction in `src/plotting.jl` uses the IXPE tag and
 detector metadata. For a problem, it builds a native `FittingConfig` with
